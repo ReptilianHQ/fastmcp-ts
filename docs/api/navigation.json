@@ -768,6 +768,12 @@
             "isDeprecated": false
           },
           {
+            "title": "MountOptions",
+            "kind": 256,
+            "path": "server/interfaces/MountOptions.mdx",
+            "isDeprecated": false
+          },
+          {
             "title": "OAuthConfig",
             "kind": 256,
             "path": "server/interfaces/OAuthConfig.mdx",

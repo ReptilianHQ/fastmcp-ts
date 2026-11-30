@@ -163,6 +163,7 @@
                   "api/server/interfaces/McpContext",
                   "api/server/interfaces/Middleware",
                   "api/server/interfaces/MiddlewareContext",
+                  "api/server/interfaces/MountOptions",
                   "api/server/interfaces/OAuthConfig",
                   "api/server/interfaces/OAuthProviderOptions",
                   "api/server/interfaces/OAuthProxyOptions",
