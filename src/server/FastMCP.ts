@@ -1971,7 +1971,7 @@ export class FastMCP {
 
     const legacy = await isLegacyRequest(request, options?.parsedBody)
     if (legacy) return this._getStatelessLegacyHandler()(request, options)
-    return this._getModernHandler().fetch(request, options)
+    return this._modernFetchGated(request, options)
   }
 
   /**
@@ -1986,7 +1986,7 @@ export class FastMCP {
    * (2025-era only), unaffected by this method.
    */
   async _modernFetch(request: Request, options?: McpHandlerRequestOptions): Promise<Response> {
-    return this._getModernHandler().fetch(request, options)
+    return this._modernFetchGated(request, options)
   }
 
   async run(options?: RunOptions): Promise<void> {
@@ -2085,6 +2085,45 @@ export class FastMCP {
     }
   }
 
+  /**
+   * Serve a modern-era request, first narrowing a `subscriptions/listen`
+   * `resourceSubscriptions` filter to the URIs the caller may read. The SDK's listen
+   * router filters change events by URI only and has no auth hook, so without this a
+   * caller lacking a resource's `auth` could subscribe to its URI and receive
+   * `notifications/resources/updated`. URIs that are unknown, disabled, or fail the
+   * resource's `auth` are dropped identically, so the acknowledgement cannot be used
+   * to tell a gated resource from a missing one (same standard as legacy
+   * `resources/subscribe`).
+   */
+  private async _modernFetchGated(request: Request, options?: McpHandlerRequestOptions): Promise<Response> {
+    const handler = this._getModernHandler()
+    if (request.method.toUpperCase() !== 'POST') return handler.fetch(request, options)
+    let body: unknown = options?.parsedBody
+    if (body === undefined) body = await request.clone().json().catch(() => undefined)
+    const msg = body as { method?: unknown; params?: { notifications?: { resourceSubscriptions?: unknown } } } | undefined
+    const subs = msg?.params?.notifications?.resourceSubscriptions
+    if (msg?.method !== 'subscriptions/listen' || !Array.isArray(subs)) return handler.fetch(request, options)
+
+    const token = await this._resolveToken(options?.authInfo)
+    const allowed: unknown[] = []
+    for (const uri of subs) {
+      if (typeof uri !== 'string') { allowed.push(uri); continue }
+      const resolved = this._resolveResource(uri)
+      if (!resolved || resolved.resource.config.disabled) continue
+      if (resolved.resource.config.auth) {
+        if (!token) continue
+        try { await resolved.resource.config.auth(token) } catch { continue }
+      }
+      allowed.push(uri)
+    }
+    const filtered = {
+      ...(body as object),
+      params: { ...msg.params, notifications: { ...msg.params!.notifications, resourceSubscriptions: allowed } },
+    }
+    const next = new Request(request, { body: JSON.stringify(filtered) })
+    return handler.fetch(next, { ...options, ...(options?.parsedBody !== undefined ? { parsedBody: filtered } : {}) })
+  }
+
   /** Lazily builds the modern (2026-07-28) HTTP handler. One per FastMCP instance;
    * builds a fresh Server (via _makeServer) per request, matching createMcpHandler's
    * per-request-factory model. Modern-only (legacy: 'reject') — legacy (2025-era)
@@ -2167,7 +2206,7 @@ export class FastMCP {
         await this._dispatchLegacyHttp(req, res, parsedBody)
       }
     } else {
-      await toNodeHandler(this._getModernHandler())(req, res, parsedBody)
+      await toNodeHandler({ fetch: (r, o) => this._modernFetchGated(r, o) })(req, res, parsedBody)
     }
   }
 
