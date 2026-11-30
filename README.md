@@ -1,6 +1,6 @@
 # fastmcp-ts
 
-> This package is a public ReptilianHQ repack of PrefectHQ's `1.9.0` release.
+> This package is a public ReptilianHQ repack of PrefectHQ's `1.15.0` release.
 > It retains ReptilianHQ's `staticTokenVerifier` hardening, which rejects
 > inherited object-property names unless they are explicitly configured tokens.
 > The client also retires expired legacy HTTP sessions and initializes a fresh
@@ -17,6 +17,8 @@ Built on version 2 of the official [MCP TypeScript SDK](https://github.com/model
 FastMCP 1.0 speaks both MCP protocol generations: the 2025 legacy era and the 2026-07-28 modern era. A server serves both at once, and a client negotiates one. The client negotiates automatically by default: it probes once at connect, uses the modern era when the server offers it, and falls back to legacy otherwise, so upgrading from 0.x keeps your existing code running against servers of either generation. Pass `versionNegotiation: { mode: 'legacy' }` to opt out of the probe. The [migration guide](docs/migration.mdx) covers the upgrade path.
 
 ## Installation
+
+Install the published `1.9.0-reptilian.1` release. The `1.15.0-reptilian.0` update is a release candidate.
 
 ```bash
 npm install @reptilianhq/fastmcp-ts@https://github.com/ReptilianHQ/fastmcp-ts/releases/download/v1.9.0-reptilian.1/reptilianhq-fastmcp-ts-1.9.0-reptilian.1.tgz

@@ -1,6 +1,9 @@
 # @reptilianhq/fastmcp-ts
 
-## Unreleased
+## 1.15.0-reptilian.0
+
+- Refresh to upstream FastMCP 1.15.0 and retain fork protections.
+- Limit legacy and modern HTTP subscriptions to registered resources.
 
 - Enforce per-resource `auth` on modern `subscriptions/listen` resource subscriptions.
 
@@ -134,6 +137,71 @@
 - f74ddff: Fix: a modern stdio server no longer advertises `resources.subscribe`.
 
   A server on stdio in the modern era advertised the `resources.subscribe` capability by mistake. The modern era carries resource change signals over the `subscriptions/listen` stream, not over `resources/subscribe`, so the advertisement was wrong. The server now reports the correct capabilities for the negotiated era. A modern client no longer sees a subscribe capability that the modern era does not use.
+
+## 1.15.0
+
+### Minor Changes
+
+- f41e685: `BrowserOAuth` adds `mode: 'deferred'`, which opens no popup on its own: the connection or request fails with the new `AuthorizationRequiredError`, the app opens the popup with the error's `openPopup()` from a click, and `completeAuthorization(serverUrl)` exchanges the code for tokens before the app reconnects. This lets apps connect on page load. `handleOAuthCallback()` now relays the callback query string and also broadcasts it on a same-origin `BroadcastChannel`, so authorization completes when the provider's consent page sets `Cross-Origin-Opener-Policy` and severs `window.opener`. Each authorization request carries a random `state`, and `BrowserOAuth` ignores replies for any other request.
+
+## 1.14.0
+
+### Minor Changes
+
+- 4a11cf4: Carry Skills discovery through mounted servers and opt-in proxies, preserving namespaced manifests, resource access policy, and healthy sources when another source fails.
+- 442181b: Read verified skills through resource-mode manifest fallback, preflight extension limits, and add reusable snapshots, staged downloads, and synchronization. Verify interoperability with Python FastMCP in both directions and through gateways.
+
+## 1.13.0
+
+### Minor Changes
+
+- eec70ac: Publish immutable Skill snapshots and per-request catalogs through the MCP Skills extension, with ordinary resource reads, manifests, and caller-scoped access checks.
+
+## 1.12.2
+
+### Patch Changes
+
+- 7d36cbc: Require `express` `^5.3.0`.
+- 7d36cbc: Require `@modelcontextprotocol/node` `^2.1.2`, which accepts `@hono/node-server` 2.x.
+
+## 1.12.1
+
+### Patch Changes
+
+- 4bd7cc6: `OAuth` and `BrowserOAuth` now throw from `redirectToAuthorization` when the authorization URL's scheme is not `http:` or `https:`, before they start the callback server or open a browser, popup, or tab.
+- 8c76663: The `jose` dependency is now `^6.2.17` instead of exactly `6.2.2`, so installs pick up later 6.2.x releases. The `yaml` dependency now requires 2.9.1 or later.
+
+## 1.12.0
+
+### Minor Changes
+
+- 572d4cc: `ctx.clientCapabilities` exposes the capabilities the client declared, so a handler can check for support, such as URL-mode elicitation, before it asks. This matches Python FastMCP's `ctx.session.client_capabilities`.
+
+  MCP Apps metadata is now gated correctly on stdio 2026-07-28 connections. Before, a client there that did not declare the UI extension still received UI metadata.
+
+## 1.11.0
+
+### Minor Changes
+
+- a3e349e: `componentFn` can set `annotations` on generated OpenAPI tools, and the server advertises them in `tools/list`, matching Python FastMCP's `mcp_component_fn`.
+
+## 1.10.1
+
+### Patch Changes
+
+- 679861d: OpenAPI tools now send an explicit `null` for a JSON body property whose schema allows `null`, so a tool call can clear a field. Other `null` arguments are still omitted, matching Python FastMCP.
+
+## 1.10.0
+
+### Minor Changes
+
+- 877d795: Add a `FastMCPOptions.instructions` option. The server returns it on the 2025-era `initialize` result and the 2026-07-28 `server/discover` result, matching Python FastMCP's `instructions` parameter.
+
+## 1.9.1
+
+### Patch Changes
+
+- a056f5e: Distinguish unavailable token verification from invalid credentials.
 
 ## 1.9.0
 
