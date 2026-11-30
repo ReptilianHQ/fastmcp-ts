@@ -10,7 +10,7 @@ A skill is a `SKILL.md` of instructions and the files it refers to. Publish skil
 `Skill.create()` builds an immutable snapshot. The description tells an agent when to use the skill; the instructions explain how. Supporting files can contain text or binary data. Register the snapshot with `mcp.skills()` before starting the server:
 
 ```typescript
-import { FastMCP, Skill } from '@prefecthq/fastmcp-ts/server'
+import { FastMCP, Skill } from '@reptilianhq/fastmcp-ts/server'
 
 const shopping = await Skill.create({
   name: 'shopping',
@@ -31,7 +31,7 @@ Every client can read `skill://shopping/SKILL.md` and `skill://shopping/guide.md
 `Skill.fromDirectory()` snapshots one directory whose name matches the skill's frontmatter name. `Skill.fromDirectory()` also accepts a file URL, such as `new URL("./skills/review", import.meta.url)`, for skills bundled with a package. `Skill.fromFiles()` accepts a mapping that includes `SKILL.md`. Both preserve exact bytes, including CRLF newlines and binary files. Changing the original files later does not change the snapshot.
 
 ```typescript
-import { FastMCP, Skill } from '@prefecthq/fastmcp-ts/server'
+import { FastMCP, Skill } from '@reptilianhq/fastmcp-ts/server'
 
 const review = await Skill.fromDirectory('./skills/review')
 const mcp = new FastMCP({ name: 'Team' })
@@ -46,7 +46,7 @@ A mapping chooses publication paths: this skill is served at `skill://engineerin
 Pass a loader when skills come from a database or a directory that changes. FastMCP calls the loader once per request, so discovery and reads within that request use the same catalog. The loader can call `mcp.getContext()` to select skills for the current caller.
 
 ```typescript
-import { FastMCP, Skill } from '@prefecthq/fastmcp-ts/server'
+import { FastMCP, Skill } from '@reptilianhq/fastmcp-ts/server'
 
 const mcp = new FastMCP({ name: 'Live Skills' })
 mcp.skills(async () => [await Skill.fromDirectory('./skills/review')])
@@ -70,7 +70,7 @@ Mounting a server includes its skills. A namespace rewrites every manifest and f
 A proxy forwards discovery when you enable `skills`. It negotiates a modern backend connection, fetches fresh entries per request, and serves the backend's current files. A backend without the extension continues to serve ordinary resources.
 
 ```typescript
-import { FastMCP, createProxy } from '@prefecthq/fastmcp-ts/server'
+import { FastMCP, createProxy } from '@reptilianhq/fastmcp-ts/server'
 
 const backend = await createProxy({
   type: 'http',
@@ -83,3 +83,5 @@ await gateway.run({ transport: 'http' })
 ```
 
 A failing skill source logs a warning and leaves healthy sources available. Set `skillsErrorStrategy: 'raise'` on `FastMCP` to fail discovery instead. Skill loaders must return a complete catalog for the current request; successful requests cache that catalog only for their own lifetime.
+
+Skill files resolved through the Skills catalog are read-only resources. Resource subscriptions accept explicitly registered resources.

@@ -4,7 +4,7 @@ import type { OAuthServerProvider } from "@modelcontextprotocol/server-legacy/au
 import { ProtocolError, ProtocolErrorCode, ResourceNotFoundError, Server, createMcpHandler, legacyStatelessFallback, isLegacyRequest, isJsonContentType, createRequestStateCodec, localhostAllowedHostnames, localhostAllowedOrigins, getOAuthProtectedResourceMetadataUrl, assertCompleteRequestPrompt, assertCompleteRequestResourceTemplate, readRequestBody, DEFAULT_MAX_REQUEST_BODY_SIZE } from "@modelcontextprotocol/server";
 import type { Transport, AuthInfo, ListToolsResult, GetPromptResult, CompleteRequestParams, CompleteResult, McpHttpHandler, LegacyHttpHandler, McpHandlerRequestOptions, CacheHint, RequestStateCodec, ServerContext, ServerEventBus } from "@modelcontextprotocol/server";
 
-type CatalogKind = 'tools' | 'resources' | 'prompts'
+type CatalogKind = 'tools' | 'resources' | 'resourceTemplates' | 'prompts'
 
 // Not exported by @modelcontextprotocol/server (CacheableResultMethod is internal-only);
 // mirrors its CACHEABLE_RESULT_METHODS literal union (SEP-2549 cacheable operations).
@@ -735,7 +735,11 @@ export class FastMCP {
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'tools/list', req.params, ctx, async () => {
-          await this._refreshCatalog('tools', 'resources', 'prompts')
+          if (this._transforms.some((transform) => transform.synthesizeTools)) {
+            await this._refreshCatalog('tools', 'resources', 'resourceTemplates', 'prompts')
+          } else {
+            await this._refreshCatalog('tools')
+          }
           const clientIsUiCapable = shouldServeUi(ctx.clientCapabilities)
 
           const allVisible = (
@@ -1014,7 +1018,7 @@ export class FastMCP {
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'resources/templates/list', req.params, ctx, async () => {
-          await this._refreshCatalog('resources')
+          await this._refreshCatalog('resourceTemplates')
           const allVisible = (
             await Promise.all(
               [...this._templateResources.values()].map(async (r) => {
@@ -1128,10 +1132,9 @@ export class FastMCP {
       const uri = req.params.uri
       const token = await this._resolveToken(sdkCtx.http?.authInfo)
 
-      // Resolve against the same lookup resources/read uses; an unknown or
-      // disabled URI is a bad parameter (ResourceNotFoundError → -32602), matching
-      // resources/read's not-found contract exactly.
-      const resolved = this._resolveResource(uri)
+      // Use registered-resource lookup so synthetic Skill reads cannot bypass
+      // subscription authorization. Unknown or disabled URIs are bad parameters.
+      const resolved = this._resolveResource(uri, { includeSkillFallback: false })
       if (!resolved || resolved.resource.config.disabled) {
         throw new ResourceNotFoundError(uri, `Unknown resource: "${uri}"`)
       }
@@ -1491,6 +1494,7 @@ export class FastMCP {
    */
   private _resolveResource(
     requestedUri: string,
+    { includeSkillFallback = true } = {},
   ): { resource: RegisteredResource; templateParams?: Record<string, string> } | undefined {
     let resource: RegisteredResource | undefined = this._staticResources.get(requestedUri)
     let templateParams: Record<string, string> | undefined
@@ -1533,7 +1537,9 @@ export class FastMCP {
       }
     }
 
-    if (!resource && this._skillResourceHandler && requestedUri.startsWith('skill://')) {
+    // The fallback delegates existence and visibility to the registry during a
+    // read. Subscription callers resolve registered resources only.
+    if (!resource && includeSkillFallback && this._skillResourceHandler && requestedUri.startsWith('skill://')) {
       try { templateParams = { path: decodeURIComponent(requestedUri.slice('skill://'.length)) } } catch { return undefined }
       resource = { config: { uri: 'skill://{path*}', name: 'skills' }, handler: this._skillResourceHandler }
     }
@@ -2385,7 +2391,7 @@ export class FastMCP {
     const allowed: unknown[] = []
     for (const uri of subs) {
       if (typeof uri !== 'string') { allowed.push(uri); continue }
-      const resolved = this._resolveResource(uri)
+      const resolved = this._resolveResource(uri, { includeSkillFallback: false })
       if (!resolved || resolved.resource.config.disabled) continue
       if (resolved.resource.config.auth) {
         if (!token) continue

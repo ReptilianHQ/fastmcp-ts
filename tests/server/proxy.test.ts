@@ -120,6 +120,39 @@ describe('Proxy — buildProxyFromClient', () => {
     expect(tools.map((t) => t.name)).toContain('new_tool')
   })
 
+  it('refreshes again when a notification invalidates an in-flight list', async () => {
+    const backend = trackFastMCP(new FastMCP({ name: 'backend' }))
+    backend.tool({ name: 'initial', description: 'initial' }, () => 'ok')
+    const proxyClient = trackClient(await connectBackendToClient(backend))
+    const handlers = vi.spyOn(proxyClient, 'setNotificationHandler')
+    const proxy = trackFastMCP(await buildProxyFromClient(proxyClient, { cacheTtl: 0 }))
+    const consumer = trackClient(await connectConsumerToProxy(proxy))
+    const notify = handlers.mock.calls.find(([method]) => method === 'notifications/tools/list_changed')![1] as unknown as
+      (notification: { method: 'notifications/tools/list_changed' }) => void
+
+    const snapshot = await proxyClient.listTools()
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const listings = vi.spyOn(proxyClient, 'listTools')
+      .mockImplementationOnce(async () => { await held; return snapshot })
+      .mockResolvedValueOnce({ tools: [...snapshot.tools, { name: 'added', inputSchema: { type: 'object' } }] })
+    try {
+      await notify({ method: 'notifications/tools/list_changed' })
+      expect(listings).toHaveBeenCalledTimes(1)
+      await notify({ method: 'notifications/tools/list_changed' })
+      release()
+
+      await vi.waitFor(async () => {
+        expect((await consumer.listTools()).tools.map((tool) => tool.name)).toContain('added')
+      })
+      expect(listings).toHaveBeenCalledTimes(2)
+    } finally {
+      release()
+      listings.mockRestore()
+      handlers.mockRestore()
+    }
+  })
+
   it('removes a tool when the backend sends tools/list_changed', async () => {
     const backend = trackFastMCP(new FastMCP({ name: 'backend' }))
     backend.tool({ name: 'soon_gone', description: 'will be removed' }, () => 'bye')

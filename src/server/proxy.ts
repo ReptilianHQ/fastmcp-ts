@@ -18,7 +18,8 @@ type StdioTransport = {
   args?: string[]
   env?: Record<string, string>
   cwd?: string
-  /** How long (ms) before the proxy re-fetches component lists. Default 30 000. Set 0 for notifications-only. */
+  /** Milliseconds before catalog refresh. Defaults to 30 000.
+   * At 0, persistent sessions use notifications and request sessions keep their first snapshot. */
   cacheTtl?: number
   /** Framework logger for the proxy's own FastMCP instance. Defaults to the stderr sink. */
   logger?: Logger
@@ -34,7 +35,8 @@ type HttpTransport = {
   requestInit?: RequestInit
   /** Use a fresh upstream session for each forwarded operation. Defaults to 'persistent'. */
   sessionScope?: 'persistent' | 'request'
-  /** How long (ms) before the proxy re-fetches component lists. Default 30 000. Set 0 for notifications-only. */
+  /** Milliseconds before catalog refresh. Defaults to 30 000.
+   * At 0, persistent sessions use notifications and request sessions keep their first snapshot. */
   cacheTtl?: number
   /** Framework logger for the proxy's own FastMCP instance. Defaults to the stderr sink. */
   logger?: Logger
@@ -136,7 +138,7 @@ async function buildProxy(
   const proxiedPrompts = new Set<string>()
 
   // Per-type timestamp of last successful sync (0 forces an immediate resync on first list request).
-  const lastSync = { tools: 0, resources: 0, prompts: 0 }
+  const lastSync = { tools: 0, resources: 0, resourceTemplates: 0, prompts: 0 }
 
   async function resyncTools(client: Client): Promise<void> {
     // client.listTools() with no cursor auto-aggregates every page for us (v2 SDK
@@ -182,98 +184,88 @@ async function buildProxy(
 
   async function resyncResources(client: Client): Promise<void> {
     const incoming = new Set<string>()
-    // A failed listing says nothing about what the remote still has, so each kind is pruned
-    // only when its own listing succeeded (some remotes implement resources/list but not
-    // resources/templates/list).
-    let resourcesListed = false
-    let templatesListed = false
+    // client.listResources() with no cursor auto-aggregates every page for us.
+    const { resources } = await client.listResources()
 
-    try {
-      // client.listResources() with no cursor auto-aggregates every page for us.
-      const { resources } = await client.listResources()
-
-      for (const resource of resources) {
-        incoming.add(resource.uri)
-        if (!proxiedResources.has(resource.uri)) {
-          proxy.resource(
-            {
-              uri: resource.uri,
-              name: resource.name,
-              ...(resource.description !== undefined ? { description: resource.description } : {}),
-              ...(resource.mimeType !== undefined ? { mimeType: resource.mimeType } : {}),
-            },
-            async () => {
-              const result = await run((upstream) => upstream.readResource({ uri: resource.uri }))
-              return new ResourceResult(
-                result.contents as Array<{
-                  uri: string
-                  mimeType?: string
-                  text?: string
-                  blob?: string
-                }>,
-              )
-            },
-          )
-          if (forwardsSkills) proxy._markSkillResourceOwner(resource.uri, skillOwner)
-          proxiedResources.add(resource.uri)
-        }
+    for (const resource of resources) {
+      incoming.add(resource.uri)
+      if (!proxiedResources.has(resource.uri)) {
+        proxy.resource(
+          {
+            uri: resource.uri,
+            name: resource.name,
+            ...(resource.description !== undefined ? { description: resource.description } : {}),
+            ...(resource.mimeType !== undefined ? { mimeType: resource.mimeType } : {}),
+          },
+          async () => {
+            const result = await run((upstream) => upstream.readResource({ uri: resource.uri }))
+            return new ResourceResult(
+              result.contents as Array<{
+                uri: string
+                mimeType?: string
+                text?: string
+                blob?: string
+              }>,
+            )
+          },
+        )
+        if (forwardsSkills) proxy._markSkillResourceOwner(resource.uri, skillOwner)
+        proxiedResources.add(resource.uri)
       }
-      resourcesListed = true
-    } catch (err) {
-      logProbeFailure(logger, 'resources', err)
     }
+    pruneResources(incoming, false)
+    lastSync.resources = Date.now()
+  }
 
-    try {
-      // client.listResourceTemplates() with no cursor auto-aggregates every page for us.
-      const { resourceTemplates } = await client.listResourceTemplates()
+  async function resyncResourceTemplates(client: Client): Promise<void> {
+    const incoming = new Set<string>()
+    // client.listResourceTemplates() with no cursor auto-aggregates every page for us.
+    const { resourceTemplates } = await client.listResourceTemplates()
 
-      for (const template of resourceTemplates) {
-        const uriTemplate = template.uriTemplate
-        incoming.add(uriTemplate)
-        if (!proxiedResources.has(uriTemplate)) {
-          const expander = parseTemplate(uriTemplate)
-          proxy.resource(
-            {
-              uri: uriTemplate,
-              name: template.name,
-              ...(template.description !== undefined
-                ? { description: template.description }
-                : {}),
-              ...(template.mimeType !== undefined ? { mimeType: template.mimeType } : {}),
-            },
-            async (params?: Record<string, string>) => {
-              const actualUri = params ? expander.expand(params) : uriTemplate
-              const result = await run((upstream) => upstream.readResource({ uri: actualUri }))
-              return new ResourceResult(
-                result.contents as Array<{
-                  uri: string
-                  mimeType?: string
-                  text?: string
-                  blob?: string
-                }>,
-              )
-            },
-          )
-          if (forwardsSkills) proxy._markSkillResourceOwner(uriTemplate, skillOwner)
-          proxiedResources.add(uriTemplate)
-          proxiedTemplates.add(uriTemplate)
-        }
+    for (const template of resourceTemplates) {
+      const uriTemplate = template.uriTemplate
+      incoming.add(uriTemplate)
+      if (!proxiedResources.has(uriTemplate)) {
+        const expander = parseTemplate(uriTemplate)
+        proxy.resource(
+          {
+            uri: uriTemplate,
+            name: template.name,
+            ...(template.description !== undefined
+              ? { description: template.description }
+              : {}),
+            ...(template.mimeType !== undefined ? { mimeType: template.mimeType } : {}),
+          },
+          async (params?: Record<string, string>) => {
+            const actualUri = params ? expander.expand(params) : uriTemplate
+            const result = await run((upstream) => upstream.readResource({ uri: actualUri }))
+            return new ResourceResult(
+              result.contents as Array<{
+                uri: string
+                mimeType?: string
+                text?: string
+                blob?: string
+              }>,
+            )
+          },
+        )
+        if (forwardsSkills) proxy._markSkillResourceOwner(uriTemplate, skillOwner)
+        proxiedResources.add(uriTemplate)
+        proxiedTemplates.add(uriTemplate)
       }
-      templatesListed = true
-    } catch (err) {
-      logProbeFailure(logger, 'resource templates', err)
     }
+    pruneResources(incoming, true)
+    lastSync.resourceTemplates = Date.now()
+  }
 
+  function pruneResources(incoming: Set<string>, templates: boolean): void {
     for (const uri of proxiedResources) {
-      const kindListed = proxiedTemplates.has(uri) ? templatesListed : resourcesListed
-      if (kindListed && !incoming.has(uri)) {
+      if (proxiedTemplates.has(uri) === templates && !incoming.has(uri)) {
         proxy._removeResource(uri)
         proxiedResources.delete(uri)
         proxiedTemplates.delete(uri)
       }
     }
-
-    if (resourcesListed || templatesListed) lastSync.resources = Date.now()
   }
 
   async function resyncPrompts(client: Client): Promise<void> {
@@ -310,20 +302,44 @@ async function buildProxy(
   }
 
   // Share an in-progress refresh of each catalog across concurrent list requests.
-  const resync = { tools: resyncTools, resources: resyncResources, prompts: resyncPrompts }
-  const refreshing: Partial<Record<keyof typeof resync, Promise<void>>> = {}
-  function refresh(kind: keyof typeof resync): Promise<void> {
-    return refreshing[kind] ??= run(resync[kind]).catch((err) => {
-      logProbeFailure(logger, kind, err)
-    }).finally(() => {
+  const resync = {
+    tools: resyncTools,
+    resources: resyncResources,
+    resourceTemplates: resyncResourceTemplates,
+    prompts: resyncPrompts,
+  }
+  type CatalogKind = keyof typeof resync
+  const refreshing: Partial<Record<CatalogKind, Promise<void>>> = {}
+  const invalidated = new Set<CatalogKind>()
+  async function refreshCatalog(kind: CatalogKind): Promise<void> {
+    try {
+      do {
+        invalidated.delete(kind)
+        await run(resync[kind]).catch((err) => {
+          if (err instanceof ProtocolError && err.code === -32601) lastSync[kind] = Date.now()
+          logProbeFailure(logger, kind, err)
+        })
+      } while (invalidated.has(kind))
+    } finally {
       delete refreshing[kind]
-    })
+    }
+  }
+  function refresh(kind: CatalogKind): Promise<void> {
+    return refreshing[kind] ??= refreshCatalog(kind)
+  }
+  function invalidate(kind: CatalogKind): void {
+    // A notification during a list operation can invalidate its snapshot.
+    invalidated.add(kind)
+    void refresh(kind)
   }
 
   // Group initial discovery on the bootstrap connection. Forwarding handlers
   // acquire their own connections in request-scoped mode.
   if (client) {
-    await Promise.all(Object.values(resync).map((sync) => sync(client).catch(() => {})))
+    await Promise.all(Object.entries(resync).map(([kind, sync]) => sync(client).catch((err) => {
+      if (err instanceof ProtocolError && err.code === -32601) lastSync[kind as CatalogKind] = Date.now()
+      logProbeFailure(logger, kind, err)
+    })))
   }
 
   if (sessions) {
@@ -333,9 +349,12 @@ async function buildProxy(
     })
     proxy._addCloseCallback(() => sessions.close())
   } else {
-    client!.setNotificationHandler('notifications/tools/list_changed', () => { void refresh('tools') })
-    client!.setNotificationHandler('notifications/resources/list_changed', () => { void refresh('resources') })
-    client!.setNotificationHandler('notifications/prompts/list_changed', () => { void refresh('prompts') })
+    client!.setNotificationHandler('notifications/tools/list_changed', () => invalidate('tools'))
+    client!.setNotificationHandler('notifications/resources/list_changed', () => {
+      invalidate('resources')
+      invalidate('resourceTemplates')
+    })
+    client!.setNotificationHandler('notifications/prompts/list_changed', () => invalidate('prompts'))
 
     if (cacheTtl > 0) {
       proxy.use({
@@ -348,7 +367,7 @@ async function buildProxy(
           return next()
         },
         async onListResourceTemplates(ctx, next) {
-          if (Date.now() - lastSync.resources > cacheTtl) await refresh('resources')
+          if (Date.now() - lastSync.resourceTemplates > cacheTtl) await refresh('resourceTemplates')
           return next()
         },
         async onListPrompts(ctx, next) {
@@ -402,38 +421,50 @@ export async function createProxy(config: ProxyTransport, name?: string): Promis
   }
 
   let closed = false
-  const active = new Set<Client>()
+  const active = new Set<() => Promise<void>>()
   const sessions: RequestSessions = {
     async run(operation) {
       if (closed) throw new Error('MCP proxy is closed')
       const client = newClient()
       const transport = newTransport()
-      active.add(client)
+      let releasing: Promise<void> | undefined
+      const release = () => releasing ??= (async () => {
+        const { sessionId, protocolVersion } = transport
+        await client.close().catch(() => {})
+        try {
+          if (!sessionId) return
+          // Negotiation or shutdown can abort the operation transport while
+          // leaving a known session allocated upstream.
+          const cleanup = new StreamableHTTPClientTransport(url, {
+            requestInit: config.requestInit, sessionId, protocolVersion,
+          })
+          let timeout: ReturnType<typeof setTimeout> | undefined
+          try {
+            await cleanup.start()
+            await Promise.race([
+              cleanup.terminateSession().catch(() => {}),
+              new Promise<void>((resolve) => { timeout = setTimeout(resolve, 1_000) }),
+            ])
+          } finally {
+            clearTimeout(timeout)
+            await cleanup.close().catch(() => {})
+          }
+        } finally {
+          active.delete(release)
+        }
+      })()
+      active.add(release)
       try {
         await client.connect(transport)
         if (closed) throw new Error('MCP proxy is closed')
         return await operation(client)
       } finally {
-        // Release the server-side session. Bound cleanup so a backend that
-        // accepted the operation but stalled DELETE cannot hold up the result.
-        if (!closed && transport.sessionId) {
-          let timeout: ReturnType<typeof setTimeout> | undefined
-          try {
-            await Promise.race([
-              transport.terminateSession().catch(() => {}),
-              new Promise<void>((resolve) => { timeout = setTimeout(resolve, 1_000) }),
-            ])
-          } finally {
-            clearTimeout(timeout)
-          }
-        }
-        await client.close().catch(() => {})
-        active.delete(client)
+        await release()
       }
     },
     async close() {
       closed = true
-      await Promise.all([...active].map((client) => client.close().catch(() => {})))
+      await Promise.all([...active].map((release) => release()))
     },
   }
 

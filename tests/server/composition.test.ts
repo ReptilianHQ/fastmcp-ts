@@ -566,6 +566,62 @@ describe('Server — Composition', () => {
       expect((await consumer.callTool({ name: 'remote_new_tool' })).content).toEqual([{ type: 'text', text: 'new' }])
     })
 
+    it('retries a failed template catalog independently of a successful resource snapshot', async () => {
+      let templatesAvailable = false
+      const remote = track(new FastMCP({ name: 'remote', middleware: [{
+        async onListResourceTemplates(_ctx, next) {
+          if (!templatesAvailable) throw new Error('Template catalog unavailable')
+          return next()
+        },
+      }] }))
+      remote.resource({ uri: 'memo://note' }, () => 'note')
+      remote.resource({ uri: 'memo://notes/{id}' }, () => 'template')
+      await remote.run({ transport: 'http', port: 0 })
+      const proxy = track(await createProxy({
+        type: 'http',
+        url: `http://127.0.0.1:${remote.address!.port}/mcp`,
+        sessionScope: 'request',
+        cacheTtl: 0,
+      }))
+      const consumer = await trackedClient(track(new FastMCP({ name: 'parent' })).mount(proxy))
+
+      expect((await consumer.listResources()).resources.map((resource) => resource.uri)).toEqual(['memo://note'])
+      templatesAvailable = true
+      expect((await consumer.listResourceTemplates()).resourceTemplates.map((template) => template.uriTemplate)).toEqual(['memo://notes/{id}'])
+    })
+
+    it('terminates an upstream session when the parent closes during a tool call', async () => {
+      const remote = track(new FastMCP({ name: 'remote' }))
+      let release: () => void = () => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      let started = false
+      let sessionClosed = false
+      remote.tool({ name: 'held', description: 'Wait for release' }, async () => {
+        remote.getContext().onClose(() => { sessionClosed = true })
+        started = true
+        await held
+        return 'released'
+      })
+      await remote.run({ transport: 'http', port: 0 })
+      const proxy = track(await createProxy({
+        type: 'http',
+        url: `http://127.0.0.1:${remote.address!.port}/mcp`,
+        sessionScope: 'request',
+      }))
+      const parent = track(new FastMCP({ name: 'parent' })).mount(proxy)
+      const consumer = await trackedClient(parent)
+      const call = consumer.callTool({ name: 'held' })
+      void call.catch(() => {})
+      try {
+        await vi.waitFor(() => expect(started).toBe(true))
+        await parent.close()
+        expect(sessionClosed).toBe(true)
+      } finally {
+        release()
+        await call.catch(() => {})
+      }
+    })
+
     it('closing the parent closes owned proxy connections', async () => {
       const remote = track(new FastMCP({ name: 'remote' }))
       remote.tool({ name: 'ping', description: 'ping' }, () => 'pong')
