@@ -1,7 +1,7 @@
 import type { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { hostHeaderValidation, originValidation } from "@modelcontextprotocol/node";
 import type { OAuthServerProvider } from "@modelcontextprotocol/server-legacy/auth";
-import { ProtocolError, ProtocolErrorCode, ResourceNotFoundError, Server, createMcpHandler, legacyStatelessFallback, isLegacyRequest, isJsonContentType, createRequestStateCodec, localhostAllowedHostnames, localhostAllowedOrigins, getOAuthProtectedResourceMetadataUrl, assertCompleteRequestPrompt, assertCompleteRequestResourceTemplate } from "@modelcontextprotocol/server";
+import { ProtocolError, ProtocolErrorCode, ResourceNotFoundError, Server, createMcpHandler, legacyStatelessFallback, isLegacyRequest, isJsonContentType, createRequestStateCodec, localhostAllowedHostnames, localhostAllowedOrigins, getOAuthProtectedResourceMetadataUrl, assertCompleteRequestPrompt, assertCompleteRequestResourceTemplate, readRequestBody, DEFAULT_MAX_REQUEST_BODY_SIZE } from "@modelcontextprotocol/server";
 import type { Transport, AuthInfo, ListToolsResult, GetPromptResult, CompleteRequestParams, CompleteResult, McpHttpHandler, LegacyHttpHandler, McpHandlerRequestOptions, CacheHint, RequestStateCodec, ServerContext, ServerEventBus } from "@modelcontextprotocol/server";
 
 // Not exported by @modelcontextprotocol/server (CacheableResultMethod is internal-only);
@@ -429,9 +429,6 @@ async function resolveCliEnvToken(
     return undefined
   }
 }
-
-/** Bodies above this are not read by the modern subscriptions/listen gate (the SDK caps them at 4 MiB). */
-const MODERN_GATE_MAX_BODY_BYTES = 4 * 1024 * 1024
 
 /** Options for {@link FastMCP.mount}. */
 export interface MountOptions {
@@ -2107,12 +2104,14 @@ export class FastMCP {
   private async _modernFetchGated(request: Request, options?: McpHandlerRequestOptions): Promise<Response> {
     const handler = this._getModernHandler()
     if (request.method.toUpperCase() !== 'POST') return handler.fetch(request, options)
-    // Never buffer an oversized body here: leave it to the SDK's own size limit (413).
-    if (options?.parsedBody === undefined && Number(request.headers.get('content-length') ?? 0) > MODERN_GATE_MAX_BODY_BYTES) {
-      return handler.fetch(request, options)
-    }
+    // Read through the SDK's capped reader so an oversized body (declared or streamed)
+    // is never buffered here: hand it to the SDK, which answers 413.
     let body: unknown = options?.parsedBody
-    if (body === undefined) body = await request.clone().json().catch(() => undefined)
+    if (body === undefined) {
+      const read = await readRequestBody(request.clone(), DEFAULT_MAX_REQUEST_BODY_SIZE).catch(() => undefined)
+      if (!read || read.tooLarge) return handler.fetch(request, options)
+      try { body = JSON.parse(read.text) } catch { body = undefined }
+    }
     const msg = body as { method?: unknown; params?: { notifications?: { resourceSubscriptions?: unknown } } } | undefined
     const subs = msg?.params?.notifications?.resourceSubscriptions
     if (msg?.method !== 'subscriptions/listen' || !Array.isArray(subs)) return handler.fetch(request, options)

@@ -68,7 +68,7 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
     const admin = await connect('admin')
     const rs: string[] = []
     const as: string[] = []
-    await expect(reader.subscribeResource('tmpl://1', (u) => { rs.push(u) })).rejects.toThrow()
+    await expect(reader.subscribeResource('tmpl://1', (u) => { rs.push(u) })).rejects.toThrow(/did not honor/)
     await admin.subscribeResource('tmpl://1', (u) => { as.push(u) })
     mcp.notifyResourceUpdated('tmpl://1')
     await tick()
@@ -85,7 +85,7 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
     const admin = await connect('admin')
     const rs: string[] = []
     const as: string[] = []
-    await expect(reader.subscribeResource('kid://k/r', (u) => { rs.push(u) })).rejects.toThrow()
+    await expect(reader.subscribeResource('kid://k/r', (u) => { rs.push(u) })).rejects.toThrow(/did not honor/)
     await admin.subscribeResource('kid://k/r', (u) => { as.push(u) })
     mcp.notifyResourceUpdated('kid://k/r')
     await tick()
@@ -128,6 +128,28 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
       await reader.cancel().catch(() => {})
       return text
     }
+
+    it('returns 413 for an oversized streamed body with no content-length, without buffering it', async () => {
+      const mcp = new FastMCP({ name: 'fetch-big' })
+      cleanup.push(() => mcp.close())
+      const chunk = new Uint8Array(1024 * 1024).fill(32)
+      let sent = 0
+      const stream = new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (sent++ < 6) c.enqueue(chunk)
+          else c.close()
+        },
+      })
+      const res = await mcp.fetch(
+        new Request('http://localhost/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' },
+          body: stream,
+          duplex: 'half',
+        } as RequestInit),
+      )
+      expect(res.status).toBe(413)
+    })
 
     for (const withParsedBody of [false, true]) {
       it(`narrows the honored filter (parsedBody: ${withParsedBody})`, async () => {
