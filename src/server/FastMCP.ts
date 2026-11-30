@@ -430,6 +430,22 @@ async function resolveCliEnvToken(
   }
 }
 
+/** Options for {@link FastMCP.mount}. */
+export interface MountOptions {
+  /** Check applied to every mirrored tool, resource, and prompt, in addition to the child's own `auth`. */
+  auth?: AuthCheck
+}
+
+/** Compose the mount-level check with a component's own; both must pass. */
+function composeAuth(mountAuth: AuthCheck | undefined, own: AuthCheck | undefined): AuthCheck | undefined {
+  if (!mountAuth) return own
+  if (!own) return mountAuth
+  return async (token) => {
+    await mountAuth(token)
+    await own(token)
+  }
+}
+
 async function runAuthCheck(check: AuthCheck, token: AccessToken | undefined): Promise<void> {
   if (!token) throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'Authentication required')
   try {
@@ -1628,13 +1644,19 @@ export class FastMCP {
     )
   }
 
-  private _mirrorTool(child: FastMCP, tool: RegisteredTool, prefix?: string): void {
+  private _mirrorTool(child: FastMCP, tool: RegisteredTool, prefix?: string, mountAuth?: AuthCheck): void {
     const originalName = tool.config.name
     const key = prefix ? `${prefix}_${originalName}` : originalName
     if (this._tools.has(key)) throw new Error(`Tool name collision on mount: "${key}" is already registered`)
     // Strip runtime validators — child's _dispatchTool runs them.
     // inputSchema/outputSchema are kept so clients see the correct JSON Schema.
-    const forwardedConfig: ToolConfig = { ...tool.config, name: key, input: undefined, output: undefined }
+    const forwardedConfig: ToolConfig = {
+      ...tool.config,
+      name: key,
+      input: undefined,
+      output: undefined,
+      auth: composeAuth(mountAuth, tool.config.auth),
+    }
     this.tool(forwardedConfig, (args: unknown) => {
       const parentCtx = contextStore.getStore()!
       // Inject prefix-aware tool name resolver so toolRef() inside the child resolves correctly.
@@ -1660,7 +1682,7 @@ export class FastMCP {
     })
   }
 
-  private _mirrorResource(child: FastMCP, resource: RegisteredResource, prefix?: string): void {
+  private _mirrorResource(child: FastMCP, resource: RegisteredResource, prefix?: string, mountAuth?: AuthCheck): void {
     const name = resource.config.name ?? resource.config.uri
     const originalUri = resource.config.uri
     const targetUri = prefix ? prefixResourceUri(originalUri, prefix) : originalUri
@@ -1671,6 +1693,7 @@ export class FastMCP {
       ...resource.config,
       uri: targetUri,
       name: prefix ? `${prefix}_${name}` : name,
+      auth: composeAuth(mountAuth, resource.config.auth),
     }
     // Return the raw handler result so the parent's ReadResource handler can call
     // convertResourceResult with the actual requested URI (correct for template expansions).
@@ -1680,11 +1703,15 @@ export class FastMCP {
     })
   }
 
-  private _mirrorPrompt(child: FastMCP, prompt: RegisteredPrompt, prefix?: string): void {
+  private _mirrorPrompt(child: FastMCP, prompt: RegisteredPrompt, prefix?: string, mountAuth?: AuthCheck): void {
     const originalName = prompt.config.name
     const key = prefix ? `${prefix}_${originalName}` : originalName
     if (this._prompts.has(key)) throw new Error(`Prompt name collision on mount: "${key}" is already registered`)
-    const forwardedConfig: PromptConfig = { ...(prompt.config as PromptConfig), name: key }
+    const forwardedConfig: PromptConfig = {
+      ...(prompt.config as PromptConfig),
+      name: key,
+      auth: composeAuth(mountAuth, prompt.config.auth),
+    }
     this.prompt(forwardedConfig, (args?: Record<string, string>) => {
       const ctx = contextStore.getStore()!
       // LOAD-BEARING for the stateless inputRequests guard, same reasoning as _mirrorTool's
@@ -1697,20 +1724,32 @@ export class FastMCP {
     })
   }
 
-  /** Mount a child server onto this server. All tools, resources, and prompts from the child become accessible via this server. Pass a prefix to namespace names and prevent collisions. */
-  mount(child: FastMCP, prefix?: string): this {
+  /**
+   * Mount a child server onto this server. All tools, resources, and prompts from the child become accessible via this server. Pass a prefix to namespace names and prevent collisions.
+   *
+   * `options.auth` gates every mirrored component (including ones the child registers later)
+   * on this server. It is composed with any `auth` the child component already has; both must pass.
+   */
+  mount(child: FastMCP, prefix?: string, options?: MountOptions): this {
     if (child === this) throw new Error('Cannot mount a server onto itself')
-    if (this._mountedChildren.has(child)) return this
+    if (this._mountedChildren.has(child)) {
+      // A repeat mount is a no-op, but it must not silently drop a security option.
+      if (options?.auth) {
+        throw new Error('Child is already mounted; its auth cannot be changed by mounting it again. Pass { auth } on the first mount().')
+      }
+      return this
+    }
     this._mountedChildren.add(child)
 
-    for (const tool of child._tools.values()) this._mirrorTool(child, tool, prefix)
-    for (const resource of child._staticResources.values()) this._mirrorResource(child, resource, prefix)
-    for (const resource of child._templateResources.values()) this._mirrorResource(child, resource, prefix)
-    for (const prompt of child._prompts.values()) this._mirrorPrompt(child, prompt, prefix)
+    const mountAuth = options?.auth
+    for (const tool of child._tools.values()) this._mirrorTool(child, tool, prefix, mountAuth)
+    for (const resource of child._staticResources.values()) this._mirrorResource(child, resource, prefix, mountAuth)
+    for (const resource of child._templateResources.values()) this._mirrorResource(child, resource, prefix, mountAuth)
+    for (const prompt of child._prompts.values()) this._mirrorPrompt(child, prompt, prefix, mountAuth)
 
-    child._toolRegisteredCallbacks.push((tool) => this._mirrorTool(child, tool, prefix))
-    child._resourceRegisteredCallbacks.push((resource) => this._mirrorResource(child, resource, prefix))
-    child._promptRegisteredCallbacks.push((prompt) => this._mirrorPrompt(child, prompt, prefix))
+    child._toolRegisteredCallbacks.push((tool) => this._mirrorTool(child, tool, prefix, mountAuth))
+    child._resourceRegisteredCallbacks.push((resource) => this._mirrorResource(child, resource, prefix, mountAuth))
+    child._promptRegisteredCallbacks.push((prompt) => this._mirrorPrompt(child, prompt, prefix, mountAuth))
 
     // When this server closes, drain the child's owned proxy connections
     this._proxyCloseCallbacks.push(async () => {

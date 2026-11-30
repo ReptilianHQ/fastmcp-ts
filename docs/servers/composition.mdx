@@ -27,6 +27,18 @@ A prefix keeps two children from colliding. Tool and prompt names become `${pref
 
 Prefixing renames tools, prompts, and resource display names, but it never touches resource *URIs*, and that asymmetry is deliberate. A resource URI is an identifier under [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986), and its scheme — the part before the `://` — is structurally significant. Rewriting `data://reports/q1` to `weather_data://reports/q1` produces a string that is no longer a valid URI: `weather_data` is not a registered scheme, and clients that parse the URI to dereference it will fail. A display name is a human-facing label and is free to change; a URI is the address the client reads by, and changing it would break dereferencing. So mounting prefixes the name a client sees in a list and leaves the URI alone — the client reads the resource by its original, valid URI, and routing already matches it there.
 
+### Gating a mounted child
+
+Pass `{ auth }` as the third argument to require a check for everything mirrored from the child, which is useful when the child is a proxy to a remote server that carries no auth of its own:
+
+```typescript
+import { requireScopes } from 'fastmcp-ts/server'
+
+gateway.mount(remote, 'prefect', { auth: requireScopes('ops') })
+```
+
+The check applies to every tool, resource (static and template) and prompt, including ones the child registers after the mount. It is composed with any `auth` a child component already has, and both must pass. A caller that fails the check does not see the entries in any list response, and `nextCursor` never names a hidden entry, because lists are filtered before they are paginated. Direct `tools/call`, `resources/read`, `prompts/get`, and `completion/complete` requests are refused with the usual authorization error, as is the legacy-era `resources/subscribe` request. On the modern era, subscriptions go through `subscriptions/listen`, and that filter does not check per-resource `auth`. Mounting an already-mounted child again is a no-op, but passing `auth` on that second call throws rather than being dropped silently. `addProvider()` takes no options and mounts without a check.
+
 ## Why it composes
 
 Mounting is a thin wrapper over the registration system, and that single decision is why everything else keeps working. Rather than building a separate routing layer that intercepts and forwards calls, `mount()` copies the child's registrations directly into the parent's own internal maps. After the mount, a mounted tool is indistinguishable from a tool you registered on the parent by hand — it lives in the same registry and flows through the same request path.
