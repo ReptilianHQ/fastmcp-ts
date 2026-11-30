@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enforce per-resource `auth` on modern `subscriptions/listen` resource subscriptions.
+
 - Add `mount(child, prefix?, { auth })` to gate every mirrored tool, resource and prompt, composed with the child's own `auth`.
 
 ## 1.9.0-reptilian.1

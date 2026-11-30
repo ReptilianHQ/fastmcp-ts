@@ -1,0 +1,172 @@
+import { describe, it, expect, afterEach } from 'vitest'
+import { Client, BearerAuth } from 'fastmcp-ts/client'
+import { FastMCP, staticTokenVerifier, requireScopes } from 'fastmcp-ts/server'
+
+const tick = (ms = 150) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+describe('Server — modern subscriptions/listen honours per-resource auth', () => {
+  const cleanup: Array<() => Promise<void>> = []
+  afterEach(async () => {
+    for (const c of cleanup.splice(0).reverse()) await c().catch(() => {})
+  })
+
+  async function setup() {
+    const mcp = new FastMCP({
+      name: 'listen-auth',
+      auth: staticTokenVerifier({
+        reader: { scopes: ['read'] },
+        admin: { scopes: ['admin'] },
+      }),
+    })
+    mcp.resource({ uri: 'gated://r', name: 'gated', auth: requireScopes('admin') }, () => 'secret')
+    mcp.resource({ uri: 'open://r', name: 'open' }, () => 'public')
+    cleanup.push(() => mcp.close())
+    await mcp.run({ transport: 'http', port: 0, host: '127.0.0.1' })
+    const url = `http://127.0.0.1:${mcp.address!.port}/mcp`
+    const connect = async (token: string) => {
+      const client = await Client.connect(url, {
+        auth: new BearerAuth(token),
+        versionNegotiation: { mode: { pin: '2026-07-28' } },
+      })
+      cleanup.push(() => client.close())
+      return client
+    }
+    return { mcp, connect }
+  }
+
+  it('does not deliver updates for a gated URI to a caller without the scope', async () => {
+    const { mcp, connect } = await setup()
+    const reader = await connect('reader')
+    const admin = await connect('admin')
+    const readerSeen: string[] = []
+    const adminSeen: string[] = []
+    await expect(reader.subscribeResource('gated://r', (u) => { readerSeen.push(u) })).rejects.toThrow(/did not honor/)
+    await reader.subscribeResource('open://r', (u) => { readerSeen.push(u) })
+    await admin.subscribeResource('gated://r', (u) => { adminSeen.push(u) })
+    await tick()
+
+    mcp.notifyResourceUpdated('gated://r')
+    mcp.notifyResourceUpdated('open://r')
+    await tick()
+
+    expect(adminSeen).toEqual(['gated://r'])
+    expect(readerSeen).toEqual(['open://r'])
+  })
+
+  it('answers unknown and forbidden URIs identically (no existence oracle)', async () => {
+    const { connect } = await setup()
+    const reader = await connect('reader')
+    const msg = async (uri: string) =>
+      reader.subscribeResource(uri, () => {}).then(() => 'ok', (e: Error) => e.message.replace(uri, '<uri>').replace(JSON.stringify(uri), '<uri>'))
+    expect(await msg('gated://r')).toBe(await msg('nope://missing'))
+  })
+
+  it('gates a template resource with auth by concrete instance URI', async () => {
+    const { mcp, connect } = await setup()
+    mcp.resource({ uri: 'tmpl://{id}', name: 'tmpl', auth: requireScopes('admin') }, () => 'x')
+    const reader = await connect('reader')
+    const admin = await connect('admin')
+    const rs: string[] = []
+    const as: string[] = []
+    await expect(reader.subscribeResource('tmpl://1', (u) => { rs.push(u) })).rejects.toThrow(/did not honor/)
+    await admin.subscribeResource('tmpl://1', (u) => { as.push(u) })
+    mcp.notifyResourceUpdated('tmpl://1')
+    await tick()
+    expect(rs).toEqual([])
+    expect(as).toEqual(['tmpl://1'])
+  })
+
+  it('gates a resource mounted with mount({ auth })', async () => {
+    const { mcp, connect } = await setup()
+    const child = new FastMCP({ name: 'child' })
+    child.resource({ uri: 'kid://r', name: 'kid' }, () => 'x')
+    mcp.mount(child, 'k', { auth: requireScopes('admin') })
+    const reader = await connect('reader')
+    const admin = await connect('admin')
+    const rs: string[] = []
+    const as: string[] = []
+    await expect(reader.subscribeResource('kid://k/r', (u) => { rs.push(u) })).rejects.toThrow(/did not honor/)
+    await admin.subscribeResource('kid://k/r', (u) => { as.push(u) })
+    mcp.notifyResourceUpdated('kid://k/r')
+    await tick()
+    expect(rs).toEqual([])
+    expect(as).toEqual(['kid://k/r'])
+  })
+
+  describe('fetch() entrypoint', () => {
+    async function listen(mcp: FastMCP, subs: string[], token: string, withParsedBody: boolean) {
+      const body = {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'subscriptions/listen',
+        params: { notifications: { resourceSubscriptions: subs }, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
+      }
+      const ctl = new AbortController()
+      const res = await mcp.fetch(
+        new Request('http://localhost/mcp', {
+          method: 'POST',
+          signal: ctl.signal,
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': '2026-07-28',
+            'mcp-method': 'subscriptions/listen',
+          },
+          body: JSON.stringify(body),
+        }),
+        { authInfo: { token, clientId: 'c', scopes: token === 'admin' ? ['admin'] : ['read'] }, ...(withParsedBody ? { parsedBody: body } : {}) },
+      )
+      const reader = res.body!.getReader()
+      let text = ''
+      const dec = new TextDecoder()
+      for (let i = 0; i < 5 && !text.includes('acknowledged'); i++) {
+        const { value, done } = await reader.read()
+        if (done) break
+        text += dec.decode(value)
+      }
+      ctl.abort()
+      await reader.cancel().catch(() => {})
+      return text
+    }
+
+    it('returns 413 for an oversized streamed body with no content-length, without buffering it', async () => {
+      const mcp = new FastMCP({ name: 'fetch-big' })
+      cleanup.push(() => mcp.close())
+      const chunk = new Uint8Array(1024 * 1024).fill(32)
+      let sent = 0
+      const stream = new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (sent++ < 6) c.enqueue(chunk)
+          else c.close()
+        },
+      })
+      const res = await mcp.fetch(
+        new Request('http://localhost/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' },
+          body: stream,
+          duplex: 'half',
+        } as RequestInit),
+      )
+      expect(res.status).toBe(413)
+    })
+
+    for (const withParsedBody of [false, true]) {
+      it(`narrows the honored filter (parsedBody: ${withParsedBody})`, async () => {
+        const mcp = new FastMCP({
+          name: 'fetch-listen',
+          auth: staticTokenVerifier({ reader: { scopes: ['read'] }, admin: { scopes: ['admin'] } }),
+        })
+        mcp.resource({ uri: 'gated://r', name: 'gated', auth: requireScopes('admin') }, () => 's')
+        mcp.resource({ uri: 'open://r', name: 'open' }, () => 'p')
+        cleanup.push(() => mcp.close())
+        const denied = await listen(mcp, ['gated://r', 'open://r', 'nope://x'], 'reader', withParsedBody)
+        expect(denied).toContain('open://r')
+        expect(denied).not.toContain('gated://r')
+        expect(denied).not.toContain('nope://x')
+        const allowed = await listen(mcp, ['gated://r'], 'admin', withParsedBody)
+        expect(allowed).toContain('gated://r')
+      })
+    }
+  })
+})
