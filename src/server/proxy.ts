@@ -73,6 +73,7 @@ export async function buildProxyFromClient(
   // Track which component identifiers were registered by this proxy so we can diff on resync.
   const proxiedTools = new Set<string>()
   const proxiedResources = new Set<string>()
+  const proxiedTemplates = new Set<string>() // the subset of proxiedResources that are URI templates
   const proxiedPrompts = new Set<string>()
 
   // Per-type timestamp of last successful sync (0 forces an immediate resync on first list request).
@@ -122,6 +123,11 @@ export async function buildProxyFromClient(
 
   async function resyncResources(): Promise<void> {
     const incoming = new Set<string>()
+    // A failed listing says nothing about what the remote still has, so each kind is pruned
+    // only when its own listing succeeded (some remotes implement resources/list but not
+    // resources/templates/list).
+    let resourcesListed = false
+    let templatesListed = false
 
     try {
       // client.listResources() with no cursor auto-aggregates every page for us.
@@ -152,6 +158,7 @@ export async function buildProxyFromClient(
           proxiedResources.add(resource.uri)
         }
       }
+      resourcesListed = true
     } catch (err) {
       logProbeFailure(logger, 'resources', err)
     }
@@ -188,16 +195,20 @@ export async function buildProxyFromClient(
             },
           )
           proxiedResources.add(uriTemplate)
+          proxiedTemplates.add(uriTemplate)
         }
       }
+      templatesListed = true
     } catch (err) {
       logProbeFailure(logger, 'resource templates', err)
     }
 
     for (const uri of proxiedResources) {
-      if (!incoming.has(uri)) {
+      const kindListed = proxiedTemplates.has(uri) ? templatesListed : resourcesListed
+      if (kindListed && !incoming.has(uri)) {
         proxy._removeResource(uri)
         proxiedResources.delete(uri)
+        proxiedTemplates.delete(uri)
       }
     }
 

@@ -6,6 +6,8 @@
 
 - Add `mount(child, prefix?, { auth })` to gate every mirrored tool, resource and prompt, composed with the child's own `auth`.
 
+- Make `mount()` mirrors follow child removals and replacements, so a proxy resync no longer throws a collision.
+
 ## 1.9.0-reptilian.1
 
 - Retain numeric introspection response status for internal availability diagnostics without changing public errors.
