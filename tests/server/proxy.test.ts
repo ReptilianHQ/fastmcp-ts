@@ -248,6 +248,52 @@ describe('Proxy — buildProxyFromClient', () => {
     })
   })
 
+  // ─── resource pruning on resync ──────────────────────────────────────────
+
+  describe('resource pruning on resync', () => {
+    async function listUris(consumer: Client): Promise<{ statics: string[]; templates: string[] }> {
+      return {
+        statics: (await consumer.listResources()).resources.map((r) => r.uri),
+        templates: (await consumer.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate),
+      }
+    }
+
+    for (const failing of ['templates', 'resources'] as const) {
+      it(`prunes the kind whose listing succeeds even when the ${failing} listing fails`, async () => {
+        const backend = trackFastMCP(new FastMCP({ name: 'backend' }))
+        backend.resource({ uri: 'data://static', name: 'static' }, () => 'x')
+        backend.resource({ uri: 'data://items/{id}', name: 'items' }, () => 'x')
+
+        const proxyClient = trackClient(await connectBackendToClient(backend))
+        const proxy = trackFastMCP(await buildProxyFromClient(proxyClient, { cacheTtl: 60_000 }))
+        const consumer = trackClient(await connectConsumerToProxy(proxy))
+        expect(await listUris(consumer)).toEqual({ statics: ['data://static'], templates: ['data://items/{id}'] })
+
+        // From now on one listing fails on the remote, as for a remote that does not implement it.
+        backend.use({
+          [failing === 'templates' ? 'onListResourceTemplates' : 'onListResources']: async () => {
+            throw new Error('not implemented')
+          },
+        } as never)
+        // The listing that still works loses its resource; the failing one says nothing, so
+        // its resource must be kept.
+        backend._removeResource(failing === 'templates' ? 'data://static' : 'data://items/{id}')
+
+        await vi.waitFor(async () => {
+          const uris = await listUris(consumer)
+          if (failing === 'templates') {
+            expect(uris.statics).toEqual([])
+          } else {
+            expect(uris.templates).toEqual([])
+          }
+        })
+        const after = await listUris(consumer)
+        if (failing === 'templates') expect(after.templates).toEqual(['data://items/{id}'])
+        else expect(after.statics).toEqual(['data://static'])
+      })
+    }
+  })
+
   // ─── execution forwarding ────────────────────────────────────────────────
 
   it('forwards tool calls to the backend', async () => {

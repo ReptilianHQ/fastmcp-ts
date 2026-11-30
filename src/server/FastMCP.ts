@@ -1671,27 +1671,27 @@ export class FastMCP {
     }
     try {
       this.tool(forwardedConfig, (args: unknown) => {
-      const parentCtx = contextStore.getStore()!
-      // Inject prefix-aware tool name resolver so toolRef() inside the child resolves correctly.
-      const childCtx: typeof parentCtx = prefix
-        ? { ...parentCtx, resolveToolName: (name) => `${prefix}_${name}` }
-        : parentCtx
-      // _dispatchTool already ran the child's own convertResult, so its resolved
-      // value is either a finished CallToolResult (wrap in ToolResult so the parent's
-      // own convertResult passes it through unchanged) or an InputRequiredResult
-      // (multi-round-trip escape hatch — already recognized directly by convertResult,
-      // must not be wrapped).
-      //
-      // LOAD-BEARING for the stateless inputRequests guard: if this ever wraps an
-      // InputRequiredResult too, the parent's top-level convertResult takes the
-      // `instanceof ToolResult` branch instead of the `isInputRequiredResult` one, which
-      // skips assertInputRequestsAllowedStateless (mrtr.ts) entirely — a stateless legacy
-      // client would then receive an unusable inputRequests result with no error. See the
-      // matching comment on `_dispatchTool` above (this method's counterpart on the other
-      // side of the coupling).
-      return child._dispatchTool(originalName, args, childCtx).then((result) =>
-        isInputRequiredResult(result) ? result : new ToolResult(result),
-      )
+        const parentCtx = contextStore.getStore()!
+        // Inject prefix-aware tool name resolver so toolRef() inside the child resolves correctly.
+        const childCtx: typeof parentCtx = prefix
+          ? { ...parentCtx, resolveToolName: (name) => `${prefix}_${name}` }
+          : parentCtx
+        // _dispatchTool already ran the child's own convertResult, so its resolved
+        // value is either a finished CallToolResult (wrap in ToolResult so the parent's
+        // own convertResult passes it through unchanged) or an InputRequiredResult
+        // (multi-round-trip escape hatch — already recognized directly by convertResult,
+        // must not be wrapped).
+        //
+        // LOAD-BEARING for the stateless inputRequests guard: if this ever wraps an
+        // InputRequiredResult too, the parent's top-level convertResult takes the
+        // `instanceof ToolResult` branch instead of the `isInputRequiredResult` one, which
+        // skips assertInputRequestsAllowedStateless (mrtr.ts) entirely — a stateless legacy
+        // client would then receive an unusable inputRequests result with no error. See the
+        // matching comment on `_dispatchTool` above (this method's counterpart on the other
+        // side of the coupling).
+        return child._dispatchTool(originalName, args, childCtx).then((result) =>
+          isInputRequiredResult(result) ? result : new ToolResult(result),
+        )
       })
     } finally {
       // Record the entry even if a grandparent's mirror threw inside tool(): it is in our map.
@@ -1739,14 +1739,14 @@ export class FastMCP {
     }
     try {
       this.prompt(forwardedConfig, (args?: Record<string, string>) => {
-      const ctx = contextStore.getStore()!
-      // LOAD-BEARING for the stateless inputRequests guard, same reasoning as _mirrorTool's
-      // matching comment above: wrapping an InputRequiredResult here would skip the parent's
-      // top-level convertPromptResult -> assertInputRequestsAllowedStateless (mrtr.ts) check,
-      // silently handing a stateless legacy client an unusable inputRequests result.
-      return child._dispatchPrompt(originalName, args ?? {}, ctx).then((result) =>
-        isInputRequiredResult(result) ? result : new PromptResult(result.messages, result.description),
-      )
+        const ctx = contextStore.getStore()!
+        // LOAD-BEARING for the stateless inputRequests guard, same reasoning as _mirrorTool's
+        // matching comment above: wrapping an InputRequiredResult here would skip the parent's
+        // top-level convertPromptResult -> assertInputRequestsAllowedStateless (mrtr.ts) check,
+        // silently handing a stateless legacy client an unusable inputRequests result.
+        return child._dispatchPrompt(originalName, args ?? {}, ctx).then((result) =>
+          isInputRequiredResult(result) ? result : new PromptResult(result.messages, result.description),
+        )
       })
     } finally {
       const registered = this._prompts.get(key)

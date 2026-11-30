@@ -102,6 +102,21 @@ describe('Server — mount keeps the parent in sync with the child', () => {
     expect(() => child.tool({ name: 't', description: 'clash' }, () => 'x')).toThrow(/collision/i)
   })
 
+  it('a collision thrown further up the mount chain still propagates, and the mirror stays removable', () => {
+    const leaf = track(new FastMCP({ name: 'leaf' }))
+    const mid = track(new FastMCP({ name: 'mid' }))
+    mid.mount(leaf, 'a')
+    const top = track(new FastMCP({ name: 'top' }))
+    top.tool({ name: 'b_a_t', description: 'own' }, () => 'own')
+    top.mount(mid, 'b')
+
+    expect(() => leaf.tool({ name: 't', description: 'x' }, () => 'x')).toThrow(/collision/i)
+    // mid still mirrored it before top refused, and ownership was recorded, so removal cleans mid up.
+    expect(mid._removeTool('a_t')).toBe(true)
+    leaf._removeTool('t')
+    expect(top._removeTool('b_a_t')).toBe(true) // top's own entry was never touched
+  })
+
   it('a parent that replaces a mirror takes it over: child removal and re-registration leave it alone', () => {
     const child = track(new FastMCP({ name: 'child' }))
     child.tool({ name: 't', description: 'c' }, () => 'x')
