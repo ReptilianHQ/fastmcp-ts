@@ -124,9 +124,13 @@ describe('Server — mount({ auth })', () => {
     for (const [event] of observe.mock.calls) expect(event.principal).not.toHaveProperty('token')
   })
 
-  it('reports a nested component denial at the serving request when its guard changes', async () => {
-    const observe = vi.fn(async () => { throw new Error('audit sink unavailable') })
-    const warn = vi.fn()
+  it.each(['sync', 'async'])('reports a nested denial without letting a failing %s observer change it', async (mode) => {
+    const observe = vi.fn(() => {
+      const error = new Error('audit sink unavailable')
+      if (mode === 'sync') throw error
+      return Promise.reject(error)
+    })
+    const warn = vi.fn(() => { throw new Error('log sink unavailable') })
     const child = new FastMCP({ name: 'child' })
     const handler = vi.fn(() => 'should never execute')
     let checks = 0

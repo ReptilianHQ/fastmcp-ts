@@ -759,7 +759,13 @@ export class FastMCP {
   private _reportAuthorizationDenial(
     kind: AuthorizationDenial['kind'], target: string, { clientId, claims }: AccessToken,
   ): void {
-    const warn = () => this._logger.warn('Authorization denial observer failed', { component: 'auth' })
+    const warn = () => {
+      try {
+        this._logger.warn('Authorization denial observer failed', { component: 'auth' })
+      } catch {
+        // A custom log sink cannot interfere with the refusal or the request lifecycle.
+      }
+    }
     try {
       const result = this._onAuthorizationDenied?.({ kind, target, principal: { clientId, claims } })
       void Promise.resolve(result).catch(warn)
