@@ -8,7 +8,7 @@
 ## 1.15.0-reptilian.0
 
 - Refresh to upstream FastMCP 1.15.0 and retain fork protections.
-- Limit resource subscriptions to registered resources when Skills are enabled.
+- Limit legacy and modern HTTP subscriptions to registered resources.
 
 - Enforce per-resource `auth` on modern `subscriptions/listen` resource subscriptions.
 

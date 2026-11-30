@@ -84,4 +84,4 @@ await gateway.run({ transport: 'http' })
 
 A failing skill source logs a warning and leaves healthy sources available. Set `skillsErrorStrategy: 'raise'` on `FastMCP` to fail discovery instead. Skill loaders must return a complete catalog for the current request; successful requests cache that catalog only for their own lifetime.
 
-Skill files resolved through the Skills catalog are read-only resources. Resource subscriptions accept explicitly registered resources.
+Skill files resolved through the Skills catalog are read-only resources. Legacy and modern HTTP resource subscriptions resolve explicitly registered resources.
