@@ -180,7 +180,7 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
       expect(res.status).toBe(413)
     })
 
-    it('reads an oversized streamed body twice at most and answers 413', async () => {
+    it('reads an oversized streamed body exactly twice and answers 413', async () => {
       const mcp = new FastMCP({ name: 'fetch-big-once' })
       cleanup.push(() => mcp.close())
       const chunk = new Uint8Array(1024 * 1024).fill(32)

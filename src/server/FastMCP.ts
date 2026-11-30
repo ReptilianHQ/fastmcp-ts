@@ -1974,9 +1974,10 @@ export class FastMCP {
     const { options: opts, failed } = await this._withParsedBody(request, options)
     // A body that could not be parsed skips the stages that would only re-read it and goes
     // straight to the SDK handler that answers it: an oversized body gets the modern
-    // handler's 413, invalid JSON gets the legacy handler's -32700 (the era
-    // `isLegacyRequest` assigns to an unparseable body).
-    if (failed === 'tooLarge') return this._getModernHandler().fetch(request, opts)
+    // handler's 413 (and its "could not be read" 400 for a stream that errors), invalid
+    // JSON gets the legacy handler's -32700 (the era `isLegacyRequest` assigns to an
+    // unparseable body).
+    if (failed === 'tooLarge' || failed === 'unreadable') return this._getModernHandler().fetch(request, opts)
     if (failed === 'invalid') return this._getStatelessLegacyHandler()(request, opts)
     const legacy = await isLegacyRequest(request, opts?.parsedBody)
     if (legacy) return this._getStatelessLegacyHandler()(request, opts)
@@ -2152,7 +2153,7 @@ export class FastMCP {
    * Parse a POST request's JSON body once, through the SDK's capped reader, and return
    * `options` carrying it as `parsedBody`. `options` is returned unchanged, with no read,
    * when a body was already supplied, the method is not POST, or the body was already
-   * consumed. When the body cannot be parsed, `failed` says why (`tooLarge` or `invalid`)
+   * consumed. When the body cannot be parsed, `failed` says why (`tooLarge`, `unreadable` or `invalid`)
    * so the caller can hand the request straight to the SDK handler that answers it,
    * instead of every later stage reading the body again.
    *
@@ -2162,10 +2163,10 @@ export class FastMCP {
   private async _withParsedBody(
     request: Request,
     options?: McpHandlerRequestOptions,
-  ): Promise<{ options: McpHandlerRequestOptions | undefined; failed?: 'tooLarge' | 'invalid' }> {
+  ): Promise<{ options: McpHandlerRequestOptions | undefined; failed?: 'tooLarge' | 'invalid' | 'unreadable' }> {
     if (options?.parsedBody !== undefined || request.method.toUpperCase() !== 'POST' || request.bodyUsed) return { options }
     const read = await readRequestBody(request.clone(), DEFAULT_MAX_REQUEST_BODY_SIZE).catch(() => undefined)
-    if (!read) return { options, failed: 'invalid' }
+    if (!read) return { options, failed: 'unreadable' }
     if (read.tooLarge) return { options, failed: 'tooLarge' }
     try {
       return { options: { ...options, parsedBody: JSON.parse(read.text) } }
