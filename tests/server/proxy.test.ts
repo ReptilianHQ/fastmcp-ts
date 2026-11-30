@@ -120,15 +120,12 @@ describe('Proxy — buildProxyFromClient', () => {
     expect(tools.map((t) => t.name)).toContain('new_tool')
   })
 
-  it('refreshes again when a notification invalidates an in-flight list', async () => {
+  it.each(['startup', 'running'])('refreshes an invalidated list during %s', async (phase) => {
     const backend = trackFastMCP(new FastMCP({ name: 'backend' }))
     backend.tool({ name: 'initial', description: 'initial' }, () => 'ok')
     const proxyClient = trackClient(await connectBackendToClient(backend))
     const handlers = vi.spyOn(proxyClient, 'setNotificationHandler')
-    const proxy = trackFastMCP(await buildProxyFromClient(proxyClient, { cacheTtl: 0 }))
-    const consumer = trackClient(await connectConsumerToProxy(proxy))
-    const notify = handlers.mock.calls.find(([method]) => method === 'notifications/tools/list_changed')![1] as unknown as
-      (notification: { method: 'notifications/tools/list_changed' }) => void
+    const existingProxy = phase === 'running' ? await buildProxyFromClient(proxyClient, { cacheTtl: 0 }) : undefined
 
     const snapshot = await proxyClient.listTools()
     let release: () => void = () => {}
@@ -136,12 +133,16 @@ describe('Proxy — buildProxyFromClient', () => {
     const listings = vi.spyOn(proxyClient, 'listTools')
       .mockImplementationOnce(async () => { await held; return snapshot })
       .mockResolvedValueOnce({ tools: [...snapshot.tools, { name: 'added', inputSchema: { type: 'object' } }] })
+    const pending = existingProxy ? Promise.resolve(existingProxy) : buildProxyFromClient(proxyClient, { cacheTtl: 0 })
+    const notify = handlers.mock.calls.find(([method]) => method === 'notifications/tools/list_changed')![1] as unknown as
+      (notification: { method: 'notifications/tools/list_changed' }) => void
     try {
-      await notify({ method: 'notifications/tools/list_changed' })
+      if (existingProxy) notify({ method: 'notifications/tools/list_changed' })
       expect(listings).toHaveBeenCalledTimes(1)
-      await notify({ method: 'notifications/tools/list_changed' })
+      notify({ method: 'notifications/tools/list_changed' })
       release()
 
+      const consumer = trackClient(await connectConsumerToProxy(trackFastMCP(await pending)))
       await vi.waitFor(async () => {
         expect((await consumer.listTools()).tools.map((tool) => tool.name)).toContain('added')
       })

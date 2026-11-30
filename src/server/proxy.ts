@@ -333,16 +333,15 @@ async function buildProxy(
     void refresh(kind)
   }
 
-  // Group initial discovery on the bootstrap connection. Forwarding handlers
-  // acquire their own connections in request-scoped mode.
-  if (client) {
-    await Promise.all(Object.entries(resync).map(([kind, sync]) => sync(client).catch((err) => {
-      if (err instanceof ProtocolError && err.code === -32601) lastSync[kind as CatalogKind] = Date.now()
-      logProbeFailure(logger, kind, err)
-    })))
-  }
-
   if (sessions) {
+    // Group initial discovery on the bootstrap connection. Forwarding
+    // handlers acquire their own connections in request-scoped mode.
+    if (client) {
+      await Promise.all((Object.keys(resync) as CatalogKind[]).map((kind) => resync[kind](client).catch((err) => {
+        if (err instanceof ProtocolError && err.code === -32601) lastSync[kind] = Date.now()
+        logProbeFailure(logger, kind, err)
+      })))
+    }
     proxy._addCatalogRefresh(async (kind) => {
       if (cacheTtl === 0 && lastSync[kind] !== 0) return
       if (Date.now() - lastSync[kind] >= cacheTtl) await refresh(kind)
@@ -355,6 +354,8 @@ async function buildProxy(
       invalidate('resourceTemplates')
     })
     client!.setNotificationHandler('notifications/prompts/list_changed', () => invalidate('prompts'))
+    // Install notification handlers before collecting the initial snapshots.
+    await Promise.all((Object.keys(resync) as CatalogKind[]).map(refresh))
 
     if (cacheTtl > 0) {
       proxy.use({
