@@ -129,6 +129,32 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
       return text
     }
 
+    it('reads and parses the request body only once on the fetch() path', async () => {
+      const mcp = new FastMCP({ name: 'fetch-once' })
+      mcp.resource({ uri: 'open://r', name: 'open' }, () => 'p')
+      cleanup.push(() => mcp.close())
+      const ctl = new AbortController()
+      const req = new Request('http://localhost/mcp', {
+        method: 'POST',
+        signal: ctl.signal,
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'subscriptions/listen',
+          params: { notifications: { resourceSubscriptions: ['open://r'] }, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
+        }),
+      })
+      let clones = 0
+      const realClone = req.clone.bind(req)
+      req.clone = () => { clones++; return realClone() }
+      const res = await mcp.fetch(req)
+      const reader = res.body!.getReader()
+      const { value } = await reader.read()
+      expect(new TextDecoder().decode(value)).toContain('open://r')
+      ctl.abort()
+      await reader.cancel().catch(() => {})
+      expect(clones).toBe(1)
+    })
+
     it('returns 413 for an oversized streamed body with no content-length, without buffering it', async () => {
       const mcp = new FastMCP({ name: 'fetch-big' })
       cleanup.push(() => mcp.close())

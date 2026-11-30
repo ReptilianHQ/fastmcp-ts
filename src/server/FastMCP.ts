@@ -1969,9 +1969,12 @@ export class FastMCP {
       )
     }
 
-    const legacy = await isLegacyRequest(request, options?.parsedBody)
-    if (legacy) return this._getStatelessLegacyHandler()(request, options)
-    return this._modernFetchGated(request, options)
+    // Parse the JSON body once; every stage below (era classification, the listen gate,
+    // the SDK handler) reuses it through `parsedBody` instead of re-reading the stream.
+    const opts = await this._withParsedBody(request, options)
+    const legacy = await isLegacyRequest(request, opts?.parsedBody)
+    if (legacy) return this._getStatelessLegacyHandler()(request, opts)
+    return this._modernFetchGated(request, opts)
   }
 
   /**
@@ -2106,12 +2109,8 @@ export class FastMCP {
     if (request.method.toUpperCase() !== 'POST') return handler.fetch(request, options)
     // Read through the SDK's capped reader so an oversized body (declared or streamed)
     // is never buffered here: hand it to the SDK, which answers 413.
-    let body: unknown = options?.parsedBody
-    if (body === undefined) {
-      const read = await readRequestBody(request.clone(), DEFAULT_MAX_REQUEST_BODY_SIZE).catch(() => undefined)
-      if (!read || read.tooLarge) return handler.fetch(request, options)
-      try { body = JSON.parse(read.text) } catch { body = undefined }
-    }
+    options = await this._withParsedBody(request, options)
+    const body: unknown = options?.parsedBody
     const msg = body as { method?: unknown; params?: { notifications?: { resourceSubscriptions?: unknown } } } | undefined
     const subs = msg?.params?.notifications?.resourceSubscriptions
     if (msg?.method !== 'subscriptions/listen' || !Array.isArray(subs)) return handler.fetch(request, options)
@@ -2137,10 +2136,25 @@ export class FastMCP {
       ...(body as object),
       params: { ...msg.params, notifications: { ...msg.params!.notifications, resourceSubscriptions: allowed } },
     }
-    const headers = new Headers(request.headers)
-    headers.delete('content-length')
-    const next = new Request(request, { headers, body: JSON.stringify(filtered) })
-    return handler.fetch(next, { ...options, ...(options?.parsedBody !== undefined ? { parsedBody: filtered } : {}) })
+    // With `parsedBody` set the SDK never reads the stream, so the original request is reused.
+    return handler.fetch(request, { ...options, parsedBody: filtered })
+  }
+
+  /**
+   * Parse a POST request's JSON body once, through the SDK's capped reader, and return
+   * `options` carrying it as `parsedBody`. Left unchanged when a body was already
+   * supplied, the method is not POST, the body is oversized (the SDK then answers 413)
+   * or it is not valid JSON (the SDK then answers its parse error).
+   */
+  private async _withParsedBody(request: Request, options?: McpHandlerRequestOptions): Promise<McpHandlerRequestOptions | undefined> {
+    if (options?.parsedBody !== undefined || request.method.toUpperCase() !== 'POST') return options
+    const read = await readRequestBody(request.clone(), DEFAULT_MAX_REQUEST_BODY_SIZE).catch(() => undefined)
+    if (!read || read.tooLarge) return options
+    try {
+      return { ...options, parsedBody: JSON.parse(read.text) }
+    } catch {
+      return options
+    }
   }
 
   /** Lazily builds the modern (2026-07-28) HTTP handler. One per FastMCP instance;
