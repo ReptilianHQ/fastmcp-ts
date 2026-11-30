@@ -21,20 +21,13 @@ No npm account, npm token, repository secret, or trusted-publisher setup is
 used. The package is marked private to block npm publication. Release assets
 are immutable; rerunning the workflow for an existing release fails.
 
-The `1.9.0-reptilian.0` candidate adds `VerificationUnavailableError` for token
-and request verifiers. Introspection failures return HTTP 503 without a bearer
-challenge; explicit inactive-token verdicts remain 401. Retry guidance is
-validated and limited to five minutes. The regression suite covers both
-protocol eras, bounded introspection deadlines, malformed responses, verifier
-composition, and rejection before handler dispatch. This addresses the behavior
-reported in [upstream issue #144](https://github.com/PrefectHQ/fastmcp-ts/issues/144).
-
-Custom verifiers and audit wrappers must preserve this error type when adopting
-the release. The library does not change consumer-specific credential policy.
-Existing expired-session recovery remains unchanged. The upstream base is exactly
-`v1.9.0` (`b8d1e365b3352fb868e6b6b2678a5f5fe4e850a8`). External OAuth
-metadata now uses upstream `remoteAuth`; the fork-only `protectedResource` option
-is retired, and consumers must move their metadata configuration to that wrapper.
+The `1.15.0-reptilian.0` candidate incorporates upstream `v1.15.0`
+(`bc9e27c87a0ce2b2dcaabb7045184a32843e2045`) and the subsequent action-pin
+commit `f48fdc547a7c32c25b37607fef3dc7650914936c`. It retains the fork's
+static-token checks, HTTP session recovery, safe introspection-status
+diagnostics, and mounted component authorization and removal behavior.
+The fork's mount authorization also applies to upstream Skills discovery
+and resource reads.
 
 Run `node scripts/check-upstream-base.mjs` locally to verify the same ancestry.
 It fetches the upstream tag derived from the package version. A fork patch
