@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { Client, BearerAuth } from 'fastmcp-ts/client'
-import { FastMCP, staticTokenVerifier, requireScopes } from 'fastmcp-ts/server'
+import { FastMCP, staticTokenVerifier, requireScopes, Skill } from 'fastmcp-ts/server'
 
 const tick = (ms = 150) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -23,10 +23,10 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
     cleanup.push(() => mcp.close())
     await mcp.run({ transport: 'http', port: 0, host: '127.0.0.1' })
     const url = `http://127.0.0.1:${mcp.address!.port}/mcp`
-    const connect = async (token: string) => {
+    const connect = async (token: string, mode: 'legacy' | { pin: '2026-07-28' } = { pin: '2026-07-28' }) => {
       const client = await Client.connect(url, {
         auth: new BearerAuth(token),
-        versionNegotiation: { mode: { pin: '2026-07-28' } },
+        versionNegotiation: { mode },
       })
       cleanup.push(() => client.close())
       return client
@@ -91,6 +91,25 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
     await tick()
     expect(rs).toEqual([])
     expect(as).toEqual(['kid://k/r'])
+  })
+
+  it.each(['modern', 'legacy'] as const)('refuses subscriptions to synthetic Skill URIs (%s)', async (era) => {
+    const { mcp, connect } = await setup()
+    const child = new FastMCP({ name: 'skills' }).skills([
+      await Skill.create({ name: 'review', description: 'Review code', instructions: 'Read the diff.' }),
+    ])
+    mcp.mount(child, 'team', { auth: requireScopes('admin') })
+    const mode = era === 'legacy' ? 'legacy' : { pin: '2026-07-28' as const }
+    const reader = await connect('reader', mode)
+    const admin = await connect('admin', mode)
+    const skill = 'skill://team/review/SKILL.md'
+    const refusal = era === 'legacy' ? /Unknown resource/ : /did not honor/
+
+    await expect(reader.readResource(skill)).rejects.toThrow()
+    await expect(admin.readResource(skill)).resolves.toHaveLength(1)
+    await expect(reader.subscribeResource(skill, () => {})).rejects.toThrow(refusal)
+    await expect(reader.subscribeResource('skill://missing/SKILL.md', () => {})).rejects.toThrow(refusal)
+    await reader.subscribeResource('open://r', () => {})
   })
 
   describe('fetch() entrypoint', () => {
