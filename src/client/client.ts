@@ -566,8 +566,8 @@ export class Client implements IClient {
         await this._refreshResourceListenSubscription()
         throw new Error(
           `subscribeResource(${JSON.stringify(uri)}): the server did not honor the subscription — ` +
-            `its subscriptions/acknowledged filter omits the URI, which means it does not advertise ` +
-            `the resources.subscribe capability.`,
+            `its subscriptions/acknowledged filter omits the URI (unknown resource, not authorized, ` +
+            `or the resources.subscribe capability is not advertised).`,
         )
       }
     } else {

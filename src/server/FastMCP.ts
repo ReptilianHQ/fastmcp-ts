@@ -430,6 +430,9 @@ async function resolveCliEnvToken(
   }
 }
 
+/** Bodies above this are not read by the modern subscriptions/listen gate (the SDK caps them at 4 MiB). */
+const MODERN_GATE_MAX_BODY_BYTES = 4 * 1024 * 1024
+
 /** Options for {@link FastMCP.mount}. */
 export interface MountOptions {
   /** Check applied to every mirrored tool, resource, and prompt, in addition to the child's own `auth`. */
@@ -2094,10 +2097,20 @@ export class FastMCP {
    * resource's `auth` are dropped identically, so the acknowledgement cannot be used
    * to tell a gated resource from a missing one (same standard as legacy
    * `resources/subscribe`).
+   *
+   * The check runs once, when the stream opens: a token revoked mid-stream keeps
+   * receiving updates until the client reconnects (as with legacy per-session
+   * subscriptions). Unlike legacy `resources/subscribe`, the middleware chain does
+   * not run for `subscriptions/listen`. Applies to HTTP and `fetch()`; the modern
+   * stdio listen router is not gated (stdio carries no per-request identity).
    */
   private async _modernFetchGated(request: Request, options?: McpHandlerRequestOptions): Promise<Response> {
     const handler = this._getModernHandler()
     if (request.method.toUpperCase() !== 'POST') return handler.fetch(request, options)
+    // Never buffer an oversized body here: leave it to the SDK's own size limit (413).
+    if (options?.parsedBody === undefined && Number(request.headers.get('content-length') ?? 0) > MODERN_GATE_MAX_BODY_BYTES) {
+      return handler.fetch(request, options)
+    }
     let body: unknown = options?.parsedBody
     if (body === undefined) body = await request.clone().json().catch(() => undefined)
     const msg = body as { method?: unknown; params?: { notifications?: { resourceSubscriptions?: unknown } } } | undefined
@@ -2112,7 +2125,12 @@ export class FastMCP {
       if (!resolved || resolved.resource.config.disabled) continue
       if (resolved.resource.config.auth) {
         if (!token) continue
-        try { await resolved.resource.config.auth(token) } catch { continue }
+        try {
+          await resolved.resource.config.auth(token)
+        } catch (err) {
+          this._logger.debug('subscriptions/listen: dropped unauthorized resource URI', { component: 'auth', uri, error: err })
+          continue
+        }
       }
       allowed.push(uri)
     }
@@ -2120,7 +2138,9 @@ export class FastMCP {
       ...(body as object),
       params: { ...msg.params, notifications: { ...msg.params!.notifications, resourceSubscriptions: allowed } },
     }
-    const next = new Request(request, { body: JSON.stringify(filtered) })
+    const headers = new Headers(request.headers)
+    headers.delete('content-length')
+    const next = new Request(request, { headers, body: JSON.stringify(filtered) })
     return handler.fetch(next, { ...options, ...(options?.parsedBody !== undefined ? { parsedBody: filtered } : {}) })
   }
 
