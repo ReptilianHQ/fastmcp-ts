@@ -761,7 +761,7 @@ export class FastMCP {
   ): void {
     const warn = () => {
       try {
-        this._logger.warn('Authorization denial observer failed', { component: 'auth' })
+        void Promise.resolve(this._logger.warn('Authorization denial observer failed', { component: 'auth' })).catch(() => {})
       } catch {
         // A custom log sink cannot interfere with the refusal or the request lifecycle.
       }

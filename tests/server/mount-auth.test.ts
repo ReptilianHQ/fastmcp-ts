@@ -130,7 +130,11 @@ describe('Server — mount({ auth })', () => {
       if (mode === 'sync') throw error
       return Promise.reject(error)
     })
-    const warn = vi.fn(() => { throw new Error('log sink unavailable') })
+    const warn = vi.fn(() => {
+      const error = new Error('log sink unavailable')
+      if (mode === 'sync') throw error
+      return Promise.reject(error)
+    })
     const child = new FastMCP({ name: 'child' })
     const handler = vi.fn(() => 'should never execute')
     let checks = 0

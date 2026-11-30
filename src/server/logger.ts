@@ -171,8 +171,9 @@ export class ResolvedLogger {
 
   warn(message: string, meta?: Record<string, unknown>): void {
     if (!this.enabled('warn')) return
-    if (meta === undefined) this.sink.warn(message)
-    else this.sink.warn(message, meta)
+    // Preserve a sink's runtime return value so best-effort callers can
+    // contain rejections from asynchronous sinks without awaiting them.
+    return meta === undefined ? this.sink.warn(message) : this.sink.warn(message, meta)
   }
 
   error(message: string, meta?: Record<string, unknown>): void {
