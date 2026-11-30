@@ -518,6 +518,11 @@ export class FastMCP {
   private _toolRegisteredCallbacks: Array<(tool: RegisteredTool) => void> = []
   private _resourceRegisteredCallbacks: Array<(resource: RegisteredResource) => void> = []
   private _promptRegisteredCallbacks: Array<(prompt: RegisteredPrompt) => void> = []
+  // Fired when a component is removed, so a mounting parent can drop its mirror
+  // (a `createProxy` child removes components when the remote server drops them).
+  private _toolRemovedCallbacks: Array<(name: string) => void> = []
+  private _resourceRemovedCallbacks: Array<(uri: string) => void> = []
+  private _promptRemovedCallbacks: Array<(name: string) => void> = []
   private _proxyCloseCallbacks: Array<() => Promise<void>> = []
   private _mountedChildren = new Set<FastMCP>()
 
@@ -1465,6 +1470,7 @@ export class FastMCP {
     if (!this._tools.has(name)) return false
     this._tools.delete(name)
     this._notifyToolListChanged()
+    for (const cb of this._toolRemovedCallbacks) cb(name)
     return true
   }
 
@@ -1472,11 +1478,13 @@ export class FastMCP {
     if (this._staticResources.has(uri)) {
       this._staticResources.delete(uri)
       this._notifyResourceListChanged()
+      for (const cb of this._resourceRemovedCallbacks) cb(uri)
       return true
     }
     if (this._templateResources.has(uri)) {
       this._templateResources.delete(uri)
       this._notifyResourceListChanged()
+      for (const cb of this._resourceRemovedCallbacks) cb(uri)
       return true
     }
     return false
@@ -1486,6 +1494,7 @@ export class FastMCP {
     if (!this._prompts.has(name)) return false
     this._prompts.delete(name)
     this._notifyPromptListChanged()
+    for (const cb of this._promptRemovedCallbacks) cb(name)
     return true
   }
 
@@ -1644,10 +1653,11 @@ export class FastMCP {
     )
   }
 
-  private _mirrorTool(child: FastMCP, tool: RegisteredTool, prefix?: string, mountAuth?: AuthCheck): void {
+  private _mirrorTool(child: FastMCP, tool: RegisteredTool, owned: Set<string>, prefix?: string, mountAuth?: AuthCheck): void {
     const originalName = tool.config.name
     const key = prefix ? `${prefix}_${originalName}` : originalName
-    if (this._tools.has(key)) throw new Error(`Tool name collision on mount: "${key}" is already registered`)
+    // An entry this mount created is replaced (the child re-registered it); anything else is a collision.
+    if (this._tools.has(key) && !owned.has(key)) throw new Error(`Tool name collision on mount: "${key}" is already registered`)
     // Strip runtime validators — child's _dispatchTool runs them.
     // inputSchema/outputSchema are kept so clients see the correct JSON Schema.
     const forwardedConfig: ToolConfig = {
@@ -1680,13 +1690,14 @@ export class FastMCP {
         isInputRequiredResult(result) ? result : new ToolResult(result),
       )
     })
+    owned.add(key)
   }
 
-  private _mirrorResource(child: FastMCP, resource: RegisteredResource, prefix?: string, mountAuth?: AuthCheck): void {
+  private _mirrorResource(child: FastMCP, resource: RegisteredResource, owned: Set<string>, prefix?: string, mountAuth?: AuthCheck): void {
     const name = resource.config.name ?? resource.config.uri
     const originalUri = resource.config.uri
     const targetUri = prefix ? prefixResourceUri(originalUri, prefix) : originalUri
-    if (this._staticResources.has(targetUri) || this._templateResources.has(targetUri)) {
+    if ((this._staticResources.has(targetUri) || this._templateResources.has(targetUri)) && !owned.has(targetUri)) {
       throw new Error(`Resource URI collision on mount: "${targetUri}" is already registered`)
     }
     const forwardedConfig: ResourceConfig = {
@@ -1701,12 +1712,13 @@ export class FastMCP {
       const ctx = contextStore.getStore()!
       return child._dispatchResource(originalUri, params, ctx)
     })
+    owned.add(targetUri)
   }
 
-  private _mirrorPrompt(child: FastMCP, prompt: RegisteredPrompt, prefix?: string, mountAuth?: AuthCheck): void {
+  private _mirrorPrompt(child: FastMCP, prompt: RegisteredPrompt, owned: Set<string>, prefix?: string, mountAuth?: AuthCheck): void {
     const originalName = prompt.config.name
     const key = prefix ? `${prefix}_${originalName}` : originalName
-    if (this._prompts.has(key)) throw new Error(`Prompt name collision on mount: "${key}" is already registered`)
+    if (this._prompts.has(key) && !owned.has(key)) throw new Error(`Prompt name collision on mount: "${key}" is already registered`)
     const forwardedConfig: PromptConfig = {
       ...(prompt.config as PromptConfig),
       name: key,
@@ -1722,6 +1734,7 @@ export class FastMCP {
         isInputRequiredResult(result) ? result : new PromptResult(result.messages, result.description),
       )
     })
+    owned.add(key)
   }
 
   /**
@@ -1742,14 +1755,32 @@ export class FastMCP {
     this._mountedChildren.add(child)
 
     const mountAuth = options?.auth
-    for (const tool of child._tools.values()) this._mirrorTool(child, tool, prefix, mountAuth)
-    for (const resource of child._staticResources.values()) this._mirrorResource(child, resource, prefix, mountAuth)
-    for (const resource of child._templateResources.values()) this._mirrorResource(child, resource, prefix, mountAuth)
-    for (const prompt of child._prompts.values()) this._mirrorPrompt(child, prompt, prefix, mountAuth)
+    // Parent entries this mount created, so a re-registration from the child replaces its
+    // own mirror (no collision) and a removal on the child removes it.
+    const ownedTools = new Set<string>()
+    const ownedResources = new Set<string>()
+    const ownedPrompts = new Set<string>()
+    for (const tool of child._tools.values()) this._mirrorTool(child, tool, ownedTools, prefix, mountAuth)
+    for (const resource of child._staticResources.values()) this._mirrorResource(child, resource, ownedResources, prefix, mountAuth)
+    for (const resource of child._templateResources.values()) this._mirrorResource(child, resource, ownedResources, prefix, mountAuth)
+    for (const prompt of child._prompts.values()) this._mirrorPrompt(child, prompt, ownedPrompts, prefix, mountAuth)
 
-    child._toolRegisteredCallbacks.push((tool) => this._mirrorTool(child, tool, prefix, mountAuth))
-    child._resourceRegisteredCallbacks.push((resource) => this._mirrorResource(child, resource, prefix, mountAuth))
-    child._promptRegisteredCallbacks.push((prompt) => this._mirrorPrompt(child, prompt, prefix, mountAuth))
+    child._toolRegisteredCallbacks.push((tool) => this._mirrorTool(child, tool, ownedTools, prefix, mountAuth))
+    child._resourceRegisteredCallbacks.push((resource) => this._mirrorResource(child, resource, ownedResources, prefix, mountAuth))
+    child._promptRegisteredCallbacks.push((prompt) => this._mirrorPrompt(child, prompt, ownedPrompts, prefix, mountAuth))
+
+    child._toolRemovedCallbacks.push((name) => {
+      const key = prefix ? `${prefix}_${name}` : name
+      if (ownedTools.delete(key)) this._removeTool(key)
+    })
+    child._resourceRemovedCallbacks.push((uri) => {
+      const key = prefix ? prefixResourceUri(uri, prefix) : uri
+      if (ownedResources.delete(key)) this._removeResource(key)
+    })
+    child._promptRemovedCallbacks.push((name) => {
+      const key = prefix ? `${prefix}_${name}` : name
+      if (ownedPrompts.delete(key)) this._removePrompt(key)
+    })
 
     // When this server closes, drain the child's owned proxy connections
     this._proxyCloseCallbacks.push(async () => {
@@ -2238,11 +2269,16 @@ export class FastMCP {
       return
     }
 
-    // No parsedBody passed here, so isLegacyRequest reads from an internal clone —
-    // `request` itself stays fully unread, so we can still read its body below.
-    const legacy = await isLegacyRequest(request)
-
-    const parsedBody = req.method === 'POST' ? await request.json().catch(() => undefined) : undefined
+    // `toWebRequest` already enforced the body size cap. Parse the buffered bytes once and
+    // hand the result to `isLegacyRequest`, instead of it parsing its own clone as well.
+    let parsedBody: unknown
+    let unparseable = false
+    if (req.method === 'POST') {
+      try { parsedBody = await request.json() } catch { unparseable = true }
+    }
+    // The failed read consumed the body, so classify directly: `isLegacyRequest` routes an
+    // empty or invalid-JSON body to the legacy era (which answers the parse error).
+    const legacy = unparseable ? true : await isLegacyRequest(request, parsedBody)
 
     if (legacy) {
       // Stateless serves 2025-era traffic per request through the SDK's own
