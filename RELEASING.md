@@ -29,6 +29,9 @@ diagnostics, and mounted component authorization and removal behavior.
 The fork's mount authorization also applies to upstream Skills discovery
 and resource reads.
 
+The `1.15.0-reptilian.1` candidate adds request-scoped HTTP proxy sessions.
+Ops MCP can adopt them and retire its local session-recovery patch after release.
+
 Run `node scripts/check-upstream-base.mjs` locally to verify the same ancestry.
 It fetches the upstream tag derived from the package version. A fork patch
 release advances only the Reptilian suffix; refreshing upstream advances the

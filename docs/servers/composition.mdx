@@ -72,8 +72,12 @@ The proxy transport is either a subprocess over stdio or a remote endpoint over 
 ```typescript
 type ProxyTransport =
   | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
-  | { type: 'http'; url: string; requestInit?: RequestInit }
+  | { type: 'http'; url: string; requestInit?: RequestInit; sessionScope?: 'persistent' | 'request' }
 ```
+
+Set `sessionScope: 'request'` for an HTTP backend that can restart independently of the proxy. Every forwarded tool call, resource read, or prompt request opens and releases its own upstream session. If the backend restarts during a request, the failure reaches the caller and the next request uses a fresh session. The proxy does not replay operations. This also works with handshake-based MCP servers.
+
+The proxy attempts an initial catalog discovery and can start if the backend is unavailable. Catalogs refresh on list requests after `cacheTtl` expires (30 seconds by default), including through a parent mount. A zero TTL keeps the first successful catalog snapshot. Persistent mode remains the default and also listens for upstream list-change notifications.
 
 ## Mount or proxy
 

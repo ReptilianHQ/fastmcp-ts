@@ -4,6 +4,8 @@ import type { OAuthServerProvider } from "@modelcontextprotocol/server-legacy/au
 import { ProtocolError, ProtocolErrorCode, ResourceNotFoundError, Server, createMcpHandler, legacyStatelessFallback, isLegacyRequest, isJsonContentType, createRequestStateCodec, localhostAllowedHostnames, localhostAllowedOrigins, getOAuthProtectedResourceMetadataUrl, assertCompleteRequestPrompt, assertCompleteRequestResourceTemplate, readRequestBody, DEFAULT_MAX_REQUEST_BODY_SIZE } from "@modelcontextprotocol/server";
 import type { Transport, AuthInfo, ListToolsResult, GetPromptResult, CompleteRequestParams, CompleteResult, McpHttpHandler, LegacyHttpHandler, McpHandlerRequestOptions, CacheHint, RequestStateCodec, ServerContext, ServerEventBus } from "@modelcontextprotocol/server";
 
+type CatalogKind = 'tools' | 'resources' | 'prompts'
+
 // Not exported by @modelcontextprotocol/server (CacheableResultMethod is internal-only);
 // mirrors its CACHEABLE_RESULT_METHODS literal union (SEP-2549 cacheable operations).
 type CacheableResultMethod =
@@ -548,6 +550,7 @@ export class FastMCP {
   private _resourceRemovedCallbacks: Array<(uri: string) => void> = []
   private _promptRemovedCallbacks: Array<(name: string) => void> = []
   private _proxyCloseCallbacks: Array<() => Promise<void>> = []
+  private _catalogRefresh?: (kind: CatalogKind) => Promise<void>
   private _mountedChildren = new Set<FastMCP>()
 
   constructor(options: FastMCPOptions) {
@@ -732,6 +735,7 @@ export class FastMCP {
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'tools/list', req.params, ctx, async () => {
+          await this._refreshCatalog('tools', 'resources', 'prompts')
           const clientIsUiCapable = shouldServeUi(ctx.clientCapabilities)
 
           const allVisible = (
@@ -947,6 +951,7 @@ export class FastMCP {
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'resources/list', req.params, ctx, async () => {
+          await this._refreshCatalog('resources')
           const allVisible = (
             await Promise.all(
               [...this._staticResources.values()].map(async (r) => {
@@ -1009,6 +1014,7 @@ export class FastMCP {
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'resources/templates/list', req.params, ctx, async () => {
+          await this._refreshCatalog('resources')
           const allVisible = (
             await Promise.all(
               [...this._templateResources.values()].map(async (r) => {
@@ -1172,6 +1178,7 @@ export class FastMCP {
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'prompts/list', req.params, ctx, async () => {
+          await this._refreshCatalog('prompts')
           const allVisible = (
             await Promise.all(
               [...this._prompts.values()].map(async (p) => {
@@ -1991,6 +1998,23 @@ export class FastMCP {
     })
 
     return this
+  }
+
+  /** @internal Refresh a proxy catalog before it or its mount is listed. */
+  _addCatalogRefresh(refresh: (kind: CatalogKind) => Promise<void>): void {
+    this._catalogRefresh = refresh
+  }
+
+  private async _refreshCatalog(...kinds: CatalogKind[]): Promise<void> {
+    const servers = new Set<FastMCP>([this])
+    const refreshes: Promise<void>[] = []
+    for (const server of servers) {
+      for (const child of server._mountedChildren) servers.add(child)
+      if (server._catalogRefresh) {
+        for (const kind of kinds) refreshes.push(server._catalogRefresh(kind))
+      }
+    }
+    await Promise.all(refreshes)
   }
 
   /** Register a callback invoked when this server is closed — used by proxy connections. */

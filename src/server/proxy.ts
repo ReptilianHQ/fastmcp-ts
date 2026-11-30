@@ -32,6 +32,8 @@ type HttpTransport = {
   type: 'http'
   url: string
   requestInit?: RequestInit
+  /** Use a fresh upstream session for each forwarded operation. Defaults to 'persistent'. */
+  sessionScope?: 'persistent' | 'request'
   /** How long (ms) before the proxy re-fetches component lists. Default 30 000. Set 0 for notifications-only. */
   cacheTtl?: number
   /** Framework logger for the proxy's own FastMCP instance. Defaults to the stderr sink. */
@@ -54,17 +56,41 @@ function logProbeFailure(logger: ResolvedLogger, what: string, err: unknown): vo
   }
 }
 
+type ProxyOptions = {
+  skills?: boolean
+  cacheTtl?: number
+  name?: string
+  logger?: Logger
+  logLevel?: FrameworkLogLevel
+}
+
+type RequestSessions = {
+  run<T>(operation: (client: Client) => Promise<T>): Promise<T>
+  close(): Promise<void>
+}
+
 /**
  * Build a FastMCP proxy around an already-connected MCP Client.
  * Exported to enable testing with in-memory transports.
  */
 export async function buildProxyFromClient(
   client: Client,
-  options?: { skills?: boolean; cacheTtl?: number; name?: string; logger?: Logger; logLevel?: FrameworkLogLevel },
+  options?: ProxyOptions,
 ): Promise<FastMCP> {
+  return buildProxy(client, options)
+}
+
+async function buildProxy(
+  client: Client | undefined,
+  options?: ProxyOptions,
+  sessions?: RequestSessions,
+): Promise<FastMCP> {
+  const run: RequestSessions['run'] = sessions
+    ? (operation) => sessions.run(operation)
+    : (operation) => operation(client!)
   const cacheTtl = options?.cacheTtl ?? 30_000
 
-  const serverInfo = client.getServerVersion()
+  const serverInfo = client?.getServerVersion()
   const proxyName = options?.name ?? serverInfo?.name ?? 'proxy'
   const proxyVersion = serverInfo?.version ?? '0.0.1'
 
@@ -75,23 +101,25 @@ export async function buildProxyFromClient(
     ...(options?.logLevel !== undefined ? { logLevel: options.logLevel } : {}),
   })
   const logger = proxy._logger
-  const skills = options?.skills ? new SkillsClient(client) : undefined
-  const forwardsSkills = skills?.supported && client.getProtocolEra() === 'modern'
+  const forwardsSkills = options?.skills && (sessions !== undefined ||
+    (client && new SkillsClient(client).supported && client.getProtocolEra() === 'modern'))
   const skillOwner = {}
   if (forwardsSkills) {
     proxy._addSkillSource(async (_ctx, uri) => {
-      let entries
-      if (uri) {
-        try { entries = [(await skills.get(uri)).skill] } catch (error) {
+      const entries = await run(async (upstream) => {
+        const skills = new SkillsClient(upstream)
+        if (!skills.supported || upstream.getProtocolEra() !== 'modern') return []
+        if (!uri) return (await skills.list()).skills
+        try { return [(await skills.get(uri)).skill] } catch (error) {
           if (error instanceof ProtocolError && error.code === -32602) return []
           throw error
         }
-      } else entries = (await skills.list()).skills
+      })
       return entries.map((entry) => ({
         entry,
         owner: skillOwner,
         async read(uri: string) {
-          const result = await client.readResource({ uri })
+          const result = await run((upstream) => upstream.readResource({ uri }))
           if (result.contents.length !== 1 || result.contents[0].uri !== uri) throw new Error(`Invalid proxied skill resource: ${uri}`)
           const content = result.contents[0]
           if ('text' in content) return new TextEncoder().encode(content.text)
@@ -110,7 +138,7 @@ export async function buildProxyFromClient(
   // Per-type timestamp of last successful sync (0 forces an immediate resync on first list request).
   const lastSync = { tools: 0, resources: 0, prompts: 0 }
 
-  async function resyncTools(): Promise<void> {
+  async function resyncTools(client: Client): Promise<void> {
     // client.listTools() with no cursor auto-aggregates every page for us (v2 SDK
     // behavior — see ClientOptions.listMaxPages, default cap 64 pages).
     const { tools } = await client.listTools()
@@ -138,9 +166,9 @@ export async function buildProxyFromClient(
           inputSchema: (tool.inputSchema as Record<string, unknown>) ?? {},
         },
         async (args: unknown) => {
-          const result = await client.callTool(
-            { name: tool.name, arguments: args as Record<string, unknown> }
-          )
+          const result = await run((upstream) => upstream.callTool(
+            { name: tool.name, arguments: args as Record<string, unknown> },
+          ))
           // Zod infers _meta on content items as Record<string,unknown> but
           // CallToolResult types it more specifically — identical at runtime.
           return new ToolResult(result as unknown as CallToolResult)
@@ -152,7 +180,7 @@ export async function buildProxyFromClient(
     lastSync.tools = Date.now()
   }
 
-  async function resyncResources(): Promise<void> {
+  async function resyncResources(client: Client): Promise<void> {
     const incoming = new Set<string>()
     // A failed listing says nothing about what the remote still has, so each kind is pruned
     // only when its own listing succeeded (some remotes implement resources/list but not
@@ -175,7 +203,7 @@ export async function buildProxyFromClient(
               ...(resource.mimeType !== undefined ? { mimeType: resource.mimeType } : {}),
             },
             async () => {
-              const result = await client.readResource({ uri: resource.uri })
+              const result = await run((upstream) => upstream.readResource({ uri: resource.uri }))
               return new ResourceResult(
                 result.contents as Array<{
                   uri: string
@@ -215,7 +243,7 @@ export async function buildProxyFromClient(
             },
             async (params?: Record<string, string>) => {
               const actualUri = params ? expander.expand(params) : uriTemplate
-              const result = await client.readResource({ uri: actualUri })
+              const result = await run((upstream) => upstream.readResource({ uri: actualUri }))
               return new ResourceResult(
                 result.contents as Array<{
                   uri: string
@@ -245,10 +273,10 @@ export async function buildProxyFromClient(
       }
     }
 
-    lastSync.resources = Date.now()
+    if (resourcesListed || templatesListed) lastSync.resources = Date.now()
   }
 
-  async function resyncPrompts(): Promise<void> {
+  async function resyncPrompts(client: Client): Promise<void> {
     // client.listPrompts() with no cursor auto-aggregates every page for us.
     const { prompts } = await client.listPrompts()
 
@@ -270,7 +298,7 @@ export async function buildProxyFromClient(
             ...(prompt.arguments?.length ? { arguments: prompt.arguments } : {}),
           },
           async (args?: Record<string, string>) => {
-            const result = await client.getPrompt({ name: prompt.name, arguments: args })
+            const result = await run((upstream) => upstream.getPrompt({ name: prompt.name, arguments: args }))
             return new PromptResult(result.messages as PromptMessage[], result.description)
           },
         )
@@ -281,94 +309,144 @@ export async function buildProxyFromClient(
     lastSync.prompts = Date.now()
   }
 
-  // Initial sync.
-  await Promise.all([
-    resyncTools().catch(() => {}),
-    resyncResources().catch(() => {}),
-    resyncPrompts().catch(() => {}),
-  ])
-
-  // Subscribe to backend change notifications for immediate resync.
-  client.setNotificationHandler('notifications/tools/list_changed', () => {
-    resyncTools().catch(() => {})
-  })
-  client.setNotificationHandler('notifications/resources/list_changed', () => {
-    resyncResources().catch(() => {})
-  })
-  client.setNotificationHandler('notifications/prompts/list_changed', () => {
-    resyncPrompts().catch(() => {})
-  })
-
-  // TTL-based lazy resync: re-fetch on list requests when the cache is stale.
-  if (cacheTtl > 0) {
-    proxy.use({
-      async onListTools(ctx, next) {
-        if (Date.now() - lastSync.tools > cacheTtl) await resyncTools().catch(() => {})
-        return next()
-      },
-      async onListResources(ctx, next) {
-        if (Date.now() - lastSync.resources > cacheTtl) await resyncResources().catch(() => {})
-        return next()
-      },
-      async onListResourceTemplates(ctx, next) {
-        if (Date.now() - lastSync.resources > cacheTtl) await resyncResources().catch(() => {})
-        return next()
-      },
-      async onListPrompts(ctx, next) {
-        if (Date.now() - lastSync.prompts > cacheTtl) await resyncPrompts().catch(() => {})
-        return next()
-      },
+  // Share an in-progress refresh of each catalog across concurrent list requests.
+  const resync = { tools: resyncTools, resources: resyncResources, prompts: resyncPrompts }
+  const refreshing: Partial<Record<keyof typeof resync, Promise<void>>> = {}
+  function refresh(kind: keyof typeof resync): Promise<void> {
+    return refreshing[kind] ??= run(resync[kind]).catch((err) => {
+      logProbeFailure(logger, kind, err)
+    }).finally(() => {
+      delete refreshing[kind]
     })
   }
 
-  proxy._addCloseCallback(async () => {
-    await client.close()
-  })
+  // Group initial discovery on the bootstrap connection. Forwarding handlers
+  // acquire their own connections in request-scoped mode.
+  if (client) {
+    await Promise.all(Object.values(resync).map((sync) => sync(client).catch(() => {})))
+  }
+
+  if (sessions) {
+    proxy._addCatalogRefresh(async (kind) => {
+      if (cacheTtl === 0 && lastSync[kind] !== 0) return
+      if (Date.now() - lastSync[kind] >= cacheTtl) await refresh(kind)
+    })
+    proxy._addCloseCallback(() => sessions.close())
+  } else {
+    client!.setNotificationHandler('notifications/tools/list_changed', () => { void refresh('tools') })
+    client!.setNotificationHandler('notifications/resources/list_changed', () => { void refresh('resources') })
+    client!.setNotificationHandler('notifications/prompts/list_changed', () => { void refresh('prompts') })
+
+    if (cacheTtl > 0) {
+      proxy.use({
+        async onListTools(ctx, next) {
+          if (Date.now() - lastSync.tools > cacheTtl) await refresh('tools')
+          return next()
+        },
+        async onListResources(ctx, next) {
+          if (Date.now() - lastSync.resources > cacheTtl) await refresh('resources')
+          return next()
+        },
+        async onListResourceTemplates(ctx, next) {
+          if (Date.now() - lastSync.resources > cacheTtl) await refresh('resources')
+          return next()
+        },
+        async onListPrompts(ctx, next) {
+          if (Date.now() - lastSync.prompts > cacheTtl) await refresh('prompts')
+          return next()
+        },
+      })
+    }
+
+    proxy._addCloseCallback(() => client!.close())
+  }
 
   return proxy
 }
 
 /**
- * Create a FastMCP instance that proxies all requests to a remote MCP server.
+ * Create a FastMCP instance that forwards requests to a remote MCP server.
  * The returned instance can be mounted onto a parent server via `parent.mount(proxy)`.
  *
- * Component lists (tools, resources, prompts) are kept in sync via:
- *  - Change notifications from the backend (immediate resync)
- *  - TTL-based lazy resync on each list request (configurable via `cacheTtl`, default 30 s)
+ * Persistent sessions refresh component lists on backend notifications and
+ * cache expiry. Request-scoped HTTP sessions refresh lists on cache expiry.
  */
 export async function createProxy(config: ProxyTransport, name?: string): Promise<FastMCP> {
-  let transport: import('@modelcontextprotocol/client').Transport
-
-  if (config.type === 'stdio') {
-    const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio')
-    transport = new StdioClientTransport({
-      command: config.command,
-      args: config.args,
-      env: config.env,
-      cwd: config.cwd,
-    })
-  } else {
-    const { StreamableHTTPClientTransport } = await import(
-      '@modelcontextprotocol/client'
-    )
-    transport = new StreamableHTTPClientTransport(new URL(config.url), {
-      requestInit: config.requestInit,
-    })
-  }
-
-  const client = new Client(
+  const options = { skills: config.skills, cacheTtl: config.cacheTtl, name, logger: config.logger, logLevel: config.logLevel }
+  const newClient = () => new Client(
     { name: name ?? 'fastmcp-proxy', version: '0.0.1' },
     { capabilities: config.skills ? { extensions: { [SKILLS_EXTENSION_ID]: {} } } : {},
       ...(config.skills ? { versionNegotiation: { mode: 'auto' as const } } : {}) },
   )
 
-  await client.connect(transport)
+  if (config.type === 'stdio') {
+    const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio')
+    const client = newClient()
+    await client.connect(new StdioClientTransport({
+      command: config.command,
+      args: config.args,
+      env: config.env,
+      cwd: config.cwd,
+    }))
+    return buildProxyFromClient(client, options)
+  }
 
-  return buildProxyFromClient(client, {
-    skills: config.skills,
-    cacheTtl: config.cacheTtl,
-    name,
-    logger: config.logger,
-    logLevel: config.logLevel,
-  })
+  const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client')
+  const url = new URL(config.url)
+  const newTransport = () => new StreamableHTTPClientTransport(url, { requestInit: config.requestInit })
+
+  if (config.sessionScope !== 'request') {
+    const client = newClient()
+    await client.connect(newTransport())
+    return buildProxyFromClient(client, options)
+  }
+
+  let closed = false
+  const active = new Set<Client>()
+  const sessions: RequestSessions = {
+    async run(operation) {
+      if (closed) throw new Error('MCP proxy is closed')
+      const client = newClient()
+      const transport = newTransport()
+      active.add(client)
+      try {
+        await client.connect(transport)
+        if (closed) throw new Error('MCP proxy is closed')
+        return await operation(client)
+      } finally {
+        // Release the server-side session. Bound cleanup so a backend that
+        // accepted the operation but stalled DELETE cannot hold up the result.
+        if (!closed && transport.sessionId) {
+          let timeout: ReturnType<typeof setTimeout> | undefined
+          try {
+            await Promise.race([
+              transport.terminateSession().catch(() => {}),
+              new Promise<void>((resolve) => { timeout = setTimeout(resolve, 1_000) }),
+            ])
+          } finally {
+            clearTimeout(timeout)
+          }
+        }
+        await client.close().catch(() => {})
+        active.delete(client)
+      }
+    },
+    async close() {
+      closed = true
+      await Promise.all([...active].map((client) => client.close().catch(() => {})))
+    },
+  }
+
+  let connected = false
+  try {
+    return await sessions.run((client) => {
+      connected = true
+      return buildProxy(client, options, sessions)
+    })
+  } catch (error) {
+    if (connected) throw error
+    const proxy = await buildProxy(undefined, options, sessions)
+    logProbeFailure(proxy._logger, 'initial connection', error)
+    return proxy
+  }
 }

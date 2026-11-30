@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { FastMCP } from '../../src/server/FastMCP'
 import { createProxy } from '../../src/server/proxy'
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -540,6 +540,30 @@ describe('Server — Composition', () => {
       // Without waiting for any async notification round-trip, proxy still shows the old snapshot
       const { tools: snapshot } = await proxyClient.listTools()
       expect(snapshot.map((t) => t.name)).not.toContain('added_later')
+    })
+
+    it('refreshes a mounted request-scoped catalog after its TTL', async () => {
+      const remote = track(new FastMCP({ name: 'remote' }))
+      remote.tool({ name: 'old_tool', description: 'Original tool' }, () => 'old')
+      await remote.run({ transport: 'http', port: 0 })
+
+      const proxy = track(await createProxy({
+        type: 'http',
+        url: `http://127.0.0.1:${remote.address!.port}/mcp`,
+        sessionScope: 'request',
+        cacheTtl: 1,
+      }))
+      const parent = track(new FastMCP({ name: 'parent' }))
+      parent.mount(proxy, 'remote')
+      const consumer = await trackedClient(parent)
+      expect((await consumer.listTools()).tools.map((tool) => tool.name)).toEqual(['remote_old_tool'])
+
+      remote._removeTool('old_tool')
+      remote.tool({ name: 'new_tool', description: 'Replacement tool' }, () => 'new')
+      await vi.waitFor(async () => {
+        expect((await consumer.listTools()).tools.map((tool) => tool.name)).toEqual(['remote_new_tool'])
+      })
+      expect((await consumer.callTool({ name: 'remote_new_tool' })).content).toEqual([{ type: 'text', text: 'new' }])
     })
 
     it('closing the parent closes owned proxy connections', async () => {
