@@ -102,12 +102,44 @@ describe('Server — mount keeps the parent in sync with the child', () => {
     expect(() => child.tool({ name: 't', description: 'clash' }, () => 'x')).toThrow(/collision/i)
   })
 
-  it('removing a child component never removes a parent-owned one with the same name', () => {
+  it('a parent that replaces a mirror takes it over: child removal and re-registration leave it alone', () => {
     const child = track(new FastMCP({ name: 'child' }))
+    child.tool({ name: 't', description: 'c' }, () => 'x')
+    child.resource({ uri: 'data://r', name: 'r' }, () => 'x')
+    child.prompt({ name: 'pr', description: 'c' }, () => 'x')
     const parent = track(new FastMCP({ name: 'parent' }))
     parent.mount(child, 'p')
-    parent.tool({ name: 'p_t', description: 'own' }, () => 'x')
+
+    // Case 1: the parent removes the mirror, then registers its own entry under the same key.
+    parent._removeTool('p_t')
+    parent.tool({ name: 'p_t', description: 'own' }, () => 'own')
+    parent._removeResource('data://p/r')
+    parent.resource({ uri: 'data://p/r', name: 'own' }, () => 'own')
+    parent._removePrompt('p_pr')
+    parent.prompt({ name: 'p_pr', description: 'own' }, () => 'own')
     child._removeTool('t')
+    child._removeResource('data://r')
+    child._removePrompt('pr')
+    expect(parent._removeTool('p_t')).toBe(true)
+    expect(parent._removeResource('data://p/r')).toBe(true)
+    expect(parent._removePrompt('p_pr')).toBe(true)
+  })
+
+  it('a parent that overwrites a live mirror makes a later child registration collide', () => {
+    const child = track(new FastMCP({ name: 'child' }))
+    child.tool({ name: 't', description: 'c' }, () => 'x')
+    child.resource({ uri: 'data://r', name: 'r' }, () => 'x')
+    child.prompt({ name: 'pr', description: 'c' }, () => 'x')
+    const parent = track(new FastMCP({ name: 'parent' }))
+    parent.mount(child, 'p')
+
+    parent.tool({ name: 'p_t', description: 'own' }, () => 'own')
+    parent.resource({ uri: 'data://p/r', name: 'own' }, () => 'own')
+    parent.prompt({ name: 'p_pr', description: 'own' }, () => 'own')
+    expect(() => child.tool({ name: 't', description: 'c2' }, () => 'x')).toThrow(/collision/i)
+    expect(() => child.resource({ uri: 'data://r', name: 'r2' }, () => 'x')).toThrow(/collision/i)
+    expect(() => child.prompt({ name: 'pr', description: 'c2' }, () => 'x')).toThrow(/collision/i)
+    // The parent's own entries are untouched.
     expect(parent._removeTool('p_t')).toBe(true)
   })
 })

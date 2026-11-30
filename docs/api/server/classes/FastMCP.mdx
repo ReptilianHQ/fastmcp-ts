@@ -54,7 +54,7 @@ Defined in: [server/FastMCP.ts:463](https://github.com/ReptilianHQ/fastmcp-ts/bl
 get address(): ServerAddress | null;
 ```
 
-Defined in: [server/FastMCP.ts:1963](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1963)
+Defined in: [server/FastMCP.ts:1988](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1988)
 
 The bound address after run() resolves for the http transport. Null for stdio or before run().
 
@@ -72,7 +72,7 @@ The bound address after run() resolves for the http transport. Null for stdio or
 get isRunning(): boolean;
 ```
 
-Defined in: [server/FastMCP.ts:1972](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1972)
+Defined in: [server/FastMCP.ts:1997](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1997)
 
 Whether `run()` or `connect()` has been called on this instance. Used by the
 CLI's entrypoint loader to detect servers that already started themselves via
@@ -90,7 +90,7 @@ top-level code, so it doesn't attempt to start them a second time.
 _addCloseCallback(cb): void;
 ```
 
-Defined in: [server/FastMCP.ts:1795](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1795)
+Defined in: [server/FastMCP.ts:1820](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1820)
 
 Register a callback invoked when this server is closed — used by proxy connections.
 
@@ -232,7 +232,7 @@ Used by parent servers to honour child-level middleware when routing mounted too
 _modernFetch(request, options?): Promise<Response>;
 ```
 
-Defined in: [server/FastMCP.ts:2029](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2029)
+Defined in: [server/FastMCP.ts:2054](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2054)
 
 Modern-era (2026-07-28) in-process fetch entrypoint — the `McpServerLike`
 duck-type hook `fastmcp-ts/client`'s `Client` looks for when a caller pins
@@ -326,7 +326,7 @@ Defined in: [server/FastMCP.ts:1469](https://github.com/ReptilianHQ/fastmcp-ts/b
 addProvider(provider): this;
 ```
 
-Defined in: [server/FastMCP.ts:1804](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1804)
+Defined in: [server/FastMCP.ts:1829](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1829)
 
 Register a provider (FastMCPApp or FastMCP) on this server.
 All tools, resources, and prompts from the provider are mounted without a prefix.
@@ -353,7 +353,7 @@ For FastMCPApp, pass provider.server; for FastMCP, pass directly.
 close(): Promise<void>;
 ```
 
-Defined in: [server/FastMCP.ts:2595](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2595)
+Defined in: [server/FastMCP.ts:2620](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2620)
 
 #### Returns
 
@@ -367,7 +367,7 @@ Defined in: [server/FastMCP.ts:2595](https://github.com/ReptilianHQ/fastmcp-ts/b
 connect(transport): Promise<void>;
 ```
 
-Defined in: [server/FastMCP.ts:1976](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1976)
+Defined in: [server/FastMCP.ts:2001](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2001)
 
 #### Parameters
 
@@ -418,7 +418,7 @@ Routes never serve on stdio or through `fetch()` — a framework embedding
 fetch(request, options?): Promise<Response>;
 ```
 
-Defined in: [server/FastMCP.ts:1995](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1995)
+Defined in: [server/FastMCP.ts:2020](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2020)
 
 Serve an MCP request through a web-standard, fetch-native HTTP entrypoint.
 
@@ -453,7 +453,7 @@ that request lifecycle, while `close()` terminates modern exchanges and streams.
 getContext(): McpContext;
 ```
 
-Defined in: [server/FastMCP.ts:1956](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1956)
+Defined in: [server/FastMCP.ts:1981](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1981)
 
 #### Returns
 
@@ -470,7 +470,7 @@ mount(
    options?): this;
 ```
 
-Defined in: [server/FastMCP.ts:1746](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1746)
+Defined in: [server/FastMCP.ts:1763](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1763)
 
 Mount a child server onto this server. All tools, resources, and prompts from the child become accessible via this server. Pass a prefix to namespace names and prevent collisions.
 
@@ -589,7 +589,7 @@ Defined in: [server/FastMCP.ts:1446](https://github.com/ReptilianHQ/fastmcp-ts/b
 run(options?): Promise<void>;
 ```
 
-Defined in: [server/FastMCP.ts:2033](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2033)
+Defined in: [server/FastMCP.ts:2058](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L2058)
 
 #### Parameters
 
@@ -687,7 +687,7 @@ Add a transform to the pipeline. Applied to list responses in registration order
 use(mw): this;
 ```
 
-Defined in: [server/FastMCP.ts:1949](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1949)
+Defined in: [server/FastMCP.ts:1974](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L1974)
 
 Add a middleware to the pipeline.
 

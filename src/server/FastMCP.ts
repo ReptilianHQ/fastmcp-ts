@@ -1653,11 +1653,13 @@ export class FastMCP {
     )
   }
 
-  private _mirrorTool(child: FastMCP, tool: RegisteredTool, owned: Set<string>, prefix?: string, mountAuth?: AuthCheck): void {
+  private _mirrorTool(child: FastMCP, tool: RegisteredTool, owned: Map<string, RegisteredTool>, prefix?: string, mountAuth?: AuthCheck): void {
     const originalName = tool.config.name
     const key = prefix ? `${prefix}_${originalName}` : originalName
-    // An entry this mount created is replaced (the child re-registered it); anything else is a collision.
-    if (this._tools.has(key) && !owned.has(key)) throw new Error(`Tool name collision on mount: "${key}" is already registered`)
+    // An entry this mount created and the parent has not touched since is replaced (the child
+    // re-registered it); anything else, including a parent-registered entry, is a collision.
+    const existing = this._tools.get(key)
+    if (existing && owned.get(key) !== existing) throw new Error(`Tool name collision on mount: "${key}" is already registered`)
     // Strip runtime validators — child's _dispatchTool runs them.
     // inputSchema/outputSchema are kept so clients see the correct JSON Schema.
     const forwardedConfig: ToolConfig = {
@@ -1667,7 +1669,8 @@ export class FastMCP {
       output: undefined,
       auth: composeAuth(mountAuth, tool.config.auth),
     }
-    this.tool(forwardedConfig, (args: unknown) => {
+    try {
+      this.tool(forwardedConfig, (args: unknown) => {
       const parentCtx = contextStore.getStore()!
       // Inject prefix-aware tool name resolver so toolRef() inside the child resolves correctly.
       const childCtx: typeof parentCtx = prefix
@@ -1689,15 +1692,20 @@ export class FastMCP {
       return child._dispatchTool(originalName, args, childCtx).then((result) =>
         isInputRequiredResult(result) ? result : new ToolResult(result),
       )
-    })
-    owned.add(key)
+      })
+    } finally {
+      // Record the entry even if a grandparent's mirror threw inside tool(): it is in our map.
+      const registered = this._tools.get(key)
+      if (registered) owned.set(key, registered)
+    }
   }
 
-  private _mirrorResource(child: FastMCP, resource: RegisteredResource, owned: Set<string>, prefix?: string, mountAuth?: AuthCheck): void {
+  private _mirrorResource(child: FastMCP, resource: RegisteredResource, owned: Map<string, RegisteredResource>, prefix?: string, mountAuth?: AuthCheck): void {
     const name = resource.config.name ?? resource.config.uri
     const originalUri = resource.config.uri
     const targetUri = prefix ? prefixResourceUri(originalUri, prefix) : originalUri
-    if ((this._staticResources.has(targetUri) || this._templateResources.has(targetUri)) && !owned.has(targetUri)) {
+    const existing = this._staticResources.get(targetUri) ?? this._templateResources.get(targetUri)
+    if (existing && owned.get(targetUri) !== existing) {
       throw new Error(`Resource URI collision on mount: "${targetUri}" is already registered`)
     }
     const forwardedConfig: ResourceConfig = {
@@ -1708,23 +1716,29 @@ export class FastMCP {
     }
     // Return the raw handler result so the parent's ReadResource handler can call
     // convertResourceResult with the actual requested URI (correct for template expansions).
-    this.resource(forwardedConfig, (params?: Record<string, string>) => {
-      const ctx = contextStore.getStore()!
-      return child._dispatchResource(originalUri, params, ctx)
-    })
-    owned.add(targetUri)
+    try {
+      this.resource(forwardedConfig, (params?: Record<string, string>) => {
+        const ctx = contextStore.getStore()!
+        return child._dispatchResource(originalUri, params, ctx)
+      })
+    } finally {
+      const registered = this._staticResources.get(targetUri) ?? this._templateResources.get(targetUri)
+      if (registered) owned.set(targetUri, registered)
+    }
   }
 
-  private _mirrorPrompt(child: FastMCP, prompt: RegisteredPrompt, owned: Set<string>, prefix?: string, mountAuth?: AuthCheck): void {
+  private _mirrorPrompt(child: FastMCP, prompt: RegisteredPrompt, owned: Map<string, RegisteredPrompt>, prefix?: string, mountAuth?: AuthCheck): void {
     const originalName = prompt.config.name
     const key = prefix ? `${prefix}_${originalName}` : originalName
-    if (this._prompts.has(key) && !owned.has(key)) throw new Error(`Prompt name collision on mount: "${key}" is already registered`)
+    const existing = this._prompts.get(key)
+    if (existing && owned.get(key) !== existing) throw new Error(`Prompt name collision on mount: "${key}" is already registered`)
     const forwardedConfig: PromptConfig = {
       ...(prompt.config as PromptConfig),
       name: key,
       auth: composeAuth(mountAuth, prompt.config.auth),
     }
-    this.prompt(forwardedConfig, (args?: Record<string, string>) => {
+    try {
+      this.prompt(forwardedConfig, (args?: Record<string, string>) => {
       const ctx = contextStore.getStore()!
       // LOAD-BEARING for the stateless inputRequests guard, same reasoning as _mirrorTool's
       // matching comment above: wrapping an InputRequiredResult here would skip the parent's
@@ -1733,8 +1747,11 @@ export class FastMCP {
       return child._dispatchPrompt(originalName, args ?? {}, ctx).then((result) =>
         isInputRequiredResult(result) ? result : new PromptResult(result.messages, result.description),
       )
-    })
-    owned.add(key)
+      })
+    } finally {
+      const registered = this._prompts.get(key)
+      if (registered) owned.set(key, registered)
+    }
   }
 
   /**
@@ -1757,9 +1774,11 @@ export class FastMCP {
     const mountAuth = options?.auth
     // Parent entries this mount created, so a re-registration from the child replaces its
     // own mirror (no collision) and a removal on the child removes it.
-    const ownedTools = new Set<string>()
-    const ownedResources = new Set<string>()
-    const ownedPrompts = new Set<string>()
+    // They store the entry itself, so a key counts as owned only while the parent's map still
+    // holds that same entry: a parent that removes or overwrites a mirror takes it over.
+    const ownedTools = new Map<string, RegisteredTool>()
+    const ownedResources = new Map<string, RegisteredResource>()
+    const ownedPrompts = new Map<string, RegisteredPrompt>()
     for (const tool of child._tools.values()) this._mirrorTool(child, tool, ownedTools, prefix, mountAuth)
     for (const resource of child._staticResources.values()) this._mirrorResource(child, resource, ownedResources, prefix, mountAuth)
     for (const resource of child._templateResources.values()) this._mirrorResource(child, resource, ownedResources, prefix, mountAuth)
@@ -1771,15 +1790,21 @@ export class FastMCP {
 
     child._toolRemovedCallbacks.push((name) => {
       const key = prefix ? `${prefix}_${name}` : name
-      if (ownedTools.delete(key)) this._removeTool(key)
+      const mine = ownedTools.get(key)
+      ownedTools.delete(key)
+      if (mine && this._tools.get(key) === mine) this._removeTool(key)
     })
     child._resourceRemovedCallbacks.push((uri) => {
       const key = prefix ? prefixResourceUri(uri, prefix) : uri
-      if (ownedResources.delete(key)) this._removeResource(key)
+      const mine = ownedResources.get(key)
+      ownedResources.delete(key)
+      if (mine && (this._staticResources.get(key) ?? this._templateResources.get(key)) === mine) this._removeResource(key)
     })
     child._promptRemovedCallbacks.push((name) => {
       const key = prefix ? `${prefix}_${name}` : name
-      if (ownedPrompts.delete(key)) this._removePrompt(key)
+      const mine = ownedPrompts.get(key)
+      ownedPrompts.delete(key)
+      if (mine && this._prompts.get(key) === mine) this._removePrompt(key)
     })
 
     // When this server closes, drain the child's owned proxy connections

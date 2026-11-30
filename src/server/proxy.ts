@@ -122,6 +122,9 @@ export async function buildProxyFromClient(
 
   async function resyncResources(): Promise<void> {
     const incoming = new Set<string>()
+    // A failed listing says nothing about what the remote still has, so only prune
+    // proxied resources after both listings succeeded.
+    let listed = 0
 
     try {
       // client.listResources() with no cursor auto-aggregates every page for us.
@@ -152,6 +155,7 @@ export async function buildProxyFromClient(
           proxiedResources.add(resource.uri)
         }
       }
+      listed++
     } catch (err) {
       logProbeFailure(logger, 'resources', err)
     }
@@ -190,14 +194,17 @@ export async function buildProxyFromClient(
           proxiedResources.add(uriTemplate)
         }
       }
+      listed++
     } catch (err) {
       logProbeFailure(logger, 'resource templates', err)
     }
 
-    for (const uri of proxiedResources) {
-      if (!incoming.has(uri)) {
-        proxy._removeResource(uri)
-        proxiedResources.delete(uri)
+    if (listed === 2) {
+      for (const uri of proxiedResources) {
+        if (!incoming.has(uri)) {
+          proxy._removeResource(uri)
+          proxiedResources.delete(uri)
+        }
       }
     }
 
