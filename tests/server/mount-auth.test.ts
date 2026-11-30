@@ -132,7 +132,7 @@ describe('Server — mount({ auth })', () => {
     cleanup.push(() => parent.close())
     const url = await start(parent)
 
-    const ops = (await connectHttpClient(url, 'ops'))
+    const ops = await connectHttpClient(url, 'ops')
     cleanup.push(ops.close)
     expect((await ops.client.listTools()).tools.map((t) => t.name)).toEqual(['p_plain'])
     await expect(ops.client.callTool({ name: 'p_admin-only', arguments: {} })).rejects.toThrow(/admin/)
@@ -151,5 +151,13 @@ describe('Server — mount({ auth })', () => {
     const c = await connectHttpClient(await start(parent), 'none')
     cleanup.push(c.close)
     expect((await c.client.listTools()).tools.map((t) => t.name)).toEqual(['p_plain'])
+  })
+
+  it('throws when an already-mounted child is mounted again with auth', () => {
+    const child = new FastMCP({ name: 'child' })
+    const parent = new FastMCP({ name: 'parent' })
+    parent.mount(child, 'p')
+    expect(() => parent.mount(child, 'p', { auth: requireScopes(MOUNT_SCOPE) })).toThrow(/already mounted/)
+    expect(() => parent.mount(child, 'p')).not.toThrow()
   })
 })

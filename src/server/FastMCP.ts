@@ -1732,7 +1732,13 @@ export class FastMCP {
    */
   mount(child: FastMCP, prefix?: string, options?: MountOptions): this {
     if (child === this) throw new Error('Cannot mount a server onto itself')
-    if (this._mountedChildren.has(child)) return this
+    if (this._mountedChildren.has(child)) {
+      // A repeat mount is a no-op, but it must not silently drop a security option.
+      if (options?.auth) {
+        throw new Error('Child is already mounted; its auth cannot be changed by mounting it again. Pass { auth } on the first mount().')
+      }
+      return this
+    }
     this._mountedChildren.add(child)
 
     const mountAuth = options?.auth
