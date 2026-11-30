@@ -1,6 +1,7 @@
 export { FastMCP } from './FastMCP'
 export type {
   FastMCPOptions,
+  AuthorizationDenial,
   MountOptions,
   RunOptions,
   ServerAddress,

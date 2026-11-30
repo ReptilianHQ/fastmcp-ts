@@ -624,6 +624,12 @@
             "isDeprecated": false
           },
           {
+            "title": "AuthorizationDenial",
+            "kind": 256,
+            "path": "server/interfaces/AuthorizationDenial.mdx",
+            "isDeprecated": false
+          },
+          {
             "title": "BackendToolConfig",
             "kind": 256,
             "path": "server/interfaces/BackendToolConfig.mdx",

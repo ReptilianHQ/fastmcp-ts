@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest'
-import { FastMCP, staticTokenVerifier, requireScopes } from 'fastmcp-ts/server'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { AuthorizationError, FastMCP, staticTokenVerifier, requireScopes } from 'fastmcp-ts/server'
 import { connectHttpClient } from '../helpers/http'
 
 const MOUNT_SCOPE = 'ops'
@@ -26,7 +26,7 @@ describe('Server — mount({ auth })', () => {
     admin: { scopes: [MOUNT_SCOPE, 'admin'] },
   })
 
-  function build(opts: { pageSize?: number } = {}) {
+  function build(opts: { pageSize?: number; onAuthorizationDenied?: ConstructorParameters<typeof FastMCP>[0]['onAuthorizationDenied'] } = {}) {
     const child = new FastMCP({ name: 'child' })
     for (let i = 0; i < 5; i++) child.tool({ name: `hidden${i}`, description: 'd' }, () => 'x')
     child.resource({ uri: 'secret://static', name: 'static' }, () => 'classified')
@@ -35,7 +35,7 @@ describe('Server — mount({ auth })', () => {
       (params) => `item ${params?.id}`,
     )
     child.prompt({ name: 'hidden-prompt', arguments: [{ name: 'q', complete: () => ['one'] }] }, () => 'hi')
-    const parent = new FastMCP({ name: 'parent', auth: verifier, toolsPageSize: opts.pageSize })
+    const parent = new FastMCP({ name: 'parent', auth: verifier, toolsPageSize: opts.pageSize, onAuthorizationDenied: opts.onAuthorizationDenied })
     for (let i = 0; i < 3; i++) parent.tool({ name: `own${i}`, description: 'd' }, () => 'own')
     parent.mount(child, 'p', { auth: requireScopes(MOUNT_SCOPE) })
     cleanup.push(() => parent.close())
@@ -49,7 +49,8 @@ describe('Server — mount({ auth })', () => {
   }
 
   it('hides mounted entries from a caller without the scope, across every page and cursor', async () => {
-    const { parent } = build({ pageSize: 2 })
+    const observe = vi.fn()
+    const { parent } = build({ pageSize: 2, onAuthorizationDenied: observe })
     const client = await connect(parent, 'none')
     const seen: string[] = []
     let cursor: string | undefined
@@ -66,6 +67,7 @@ describe('Server — mount({ auth })', () => {
     expect((await client.listResources()).resources).toEqual([])
     expect((await client.listResourceTemplates()).resourceTemplates).toEqual([])
     expect((await client.listPrompts()).prompts).toEqual([])
+    expect(observe).not.toHaveBeenCalled()
   })
 
   it('shows everything to a caller with the scope', async () => {
@@ -86,7 +88,8 @@ describe('Server — mount({ auth })', () => {
   })
 
   it('refuses calls, reads, gets, completion and subscribe without the scope', async () => {
-    const { parent } = build()
+    const observe = vi.fn()
+    const { parent } = build({ onAuthorizationDenied: observe })
     const denied = await connect(parent, 'none')
     await expect(denied.callTool({ name: 'p_hidden0', arguments: {} })).rejects.toThrow(/Missing required scope/)
     await expect(denied.readResource({ uri: 'secret://p/static' })).rejects.toThrow(/Missing required scope/)
@@ -107,6 +110,52 @@ describe('Server — mount({ auth })', () => {
     const c = await ok.complete({ ref: { type: 'ref/resource', uri: 'secret://p/{id}' }, argument: { name: 'id', value: '' } })
     expect(c.completion.values).toEqual(['a', 'b'])
     await ok.subscribeResource({ uri: 'secret://p/static' })
+
+    const targets = observe.mock.calls.map(([event]) => [event.kind, event.target])
+    expect(targets).toEqual([
+      ['tool', 'p_hidden0'],
+      ['resource', 'secret://p/static'],
+      ['resource', 'secret://p/42'],
+      ['prompt', 'p_hidden-prompt'],
+      ['prompt', 'p_hidden-prompt'],
+      ['resource', 'secret://p/{id}'],
+      ['resource', 'secret://p/static'],
+    ])
+    for (const [event] of observe.mock.calls) expect(event.principal).not.toHaveProperty('token')
+  })
+
+  it.each(['sync', 'async'])('reports a nested denial without letting a failing %s observer change it', async (mode) => {
+    const observe = vi.fn(() => {
+      const error = new Error('audit sink unavailable')
+      if (mode === 'sync') throw error
+      return Promise.reject(error)
+    })
+    const warn = vi.fn(() => {
+      const error = new Error('log sink unavailable')
+      if (mode === 'sync') throw error
+      return Promise.reject(error)
+    })
+    const child = new FastMCP({ name: 'child' })
+    const handler = vi.fn(() => 'should never execute')
+    let checks = 0
+    child.tool({
+      name: 'dynamic', description: 'dynamic guard',
+      auth: () => {
+        if (++checks > 1) throw new AuthorizationError('Grant revoked')
+      },
+    }, handler)
+    const middle = new FastMCP({ name: 'middle' }).mount(child, 'child')
+    const parent = new FastMCP({
+      name: 'parent', auth: verifier, onAuthorizationDenied: observe,
+      logger: { debug: () => {}, info: () => {}, warn, error: () => {} },
+    }).mount(middle, 'middle', { auth: requireScopes(MOUNT_SCOPE) })
+    cleanup.push(() => parent.close())
+
+    const client = await connect(parent, 'ops')
+    await expect(client.callTool({ name: 'middle_child_dynamic', arguments: {} })).rejects.toThrow('Grant revoked')
+    expect(handler).not.toHaveBeenCalled()
+    expect(observe.mock.calls).toEqual([[expect.objectContaining({ kind: 'tool', target: 'middle_child_dynamic' })]])
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 
   it('covers components the child registers after mounting', async () => {

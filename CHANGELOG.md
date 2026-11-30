@@ -1,5 +1,9 @@
 # @reptilianhq/fastmcp-ts
 
+## 1.15.0-reptilian.2
+
+- Observe direct authorization denials independently of catalog visibility checks.
+
 ## 1.15.0-reptilian.1
 
 - Add request-scoped HTTP proxy sessions for independently restarting upstreams.

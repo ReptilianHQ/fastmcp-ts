@@ -139,6 +139,7 @@
                 "group": "Interfaces",
                 "pages": [
                   "api/server/interfaces/AccessToken",
+                  "api/server/interfaces/AuthorizationDenial",
                   "api/server/interfaces/BackendToolConfig",
                   "api/server/interfaces/BrowserPermissions",
                   "api/server/interfaces/CatalogEntry",

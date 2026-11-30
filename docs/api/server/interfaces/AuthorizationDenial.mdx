@@ -1,0 +1,37 @@
+---
+title: "AuthorizationDenial"
+---
+
+Defined in: [server/FastMCP.ts:85](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L85)
+
+## Properties
+
+### kind
+
+```ts
+readonly kind: "resource" | "tool" | "prompt";
+```
+
+Defined in: [server/FastMCP.ts:86](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L86)
+
+***
+
+### principal
+
+```ts
+readonly principal: Pick<AccessToken, "clientId" | "claims">;
+```
+
+Defined in: [server/FastMCP.ts:89](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L89)
+
+***
+
+### target
+
+```ts
+readonly target: string;
+```
+
+Defined in: [server/FastMCP.ts:88](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L88)
+
+Client-facing name or URI after mounting and transforms.
