@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `mount(child, prefix?, { auth })` to gate every mirrored tool, resource and prompt, composed with the child's own `auth`.
+
 ## 1.9.0-reptilian.1
 
 - Retain numeric introspection response status for internal availability diagnostics without changing public errors.
