@@ -1,5 +1,10 @@
 # @reptilianhq/fastmcp-ts
 
+## 1.15.0-reptilian.1
+
+- Add request-scoped HTTP proxy sessions for independently restarting upstreams.
+- Refresh mounted request-scoped proxy catalogs on list requests after cache expiry.
+
 ## 1.15.0-reptilian.0
 
 - Refresh to upstream FastMCP 1.15.0 and retain fork protections.

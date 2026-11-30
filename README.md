@@ -18,7 +18,7 @@ FastMCP 1.0 speaks both MCP protocol generations: the 2025 legacy era and the 20
 
 ## Installation
 
-Install the published `1.9.0-reptilian.1` release. The `1.15.0-reptilian.0` update is a release candidate.
+Install the published `1.9.0-reptilian.1` release. The `1.15.0-reptilian.1` update is a release candidate.
 
 ```bash
 npm install @reptilianhq/fastmcp-ts@https://github.com/ReptilianHQ/fastmcp-ts/releases/download/v1.9.0-reptilian.1/reptilianhq-fastmcp-ts-1.9.0-reptilian.1.tgz

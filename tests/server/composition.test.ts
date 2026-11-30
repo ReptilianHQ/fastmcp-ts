@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { FastMCP } from '../../src/server/FastMCP'
 import { createProxy } from '../../src/server/proxy'
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -540,6 +540,86 @@ describe('Server — Composition', () => {
       // Without waiting for any async notification round-trip, proxy still shows the old snapshot
       const { tools: snapshot } = await proxyClient.listTools()
       expect(snapshot.map((t) => t.name)).not.toContain('added_later')
+    })
+
+    it('refreshes a mounted request-scoped catalog after its TTL', async () => {
+      const remote = track(new FastMCP({ name: 'remote' }))
+      remote.tool({ name: 'old_tool', description: 'Original tool' }, () => 'old')
+      await remote.run({ transport: 'http', port: 0 })
+
+      const proxy = track(await createProxy({
+        type: 'http',
+        url: `http://127.0.0.1:${remote.address!.port}/mcp`,
+        sessionScope: 'request',
+        cacheTtl: 1,
+      }))
+      const parent = track(new FastMCP({ name: 'parent' }))
+      parent.mount(proxy, 'remote')
+      const consumer = await trackedClient(parent)
+      expect((await consumer.listTools()).tools.map((tool) => tool.name)).toEqual(['remote_old_tool'])
+
+      remote._removeTool('old_tool')
+      remote.tool({ name: 'new_tool', description: 'Replacement tool' }, () => 'new')
+      await vi.waitFor(async () => {
+        expect((await consumer.listTools()).tools.map((tool) => tool.name)).toEqual(['remote_new_tool'])
+      })
+      expect((await consumer.callTool({ name: 'remote_new_tool' })).content).toEqual([{ type: 'text', text: 'new' }])
+    })
+
+    it('retries a failed template catalog independently of a successful resource snapshot', async () => {
+      let templatesAvailable = false
+      const remote = track(new FastMCP({ name: 'remote', middleware: [{
+        async onListResourceTemplates(_ctx, next) {
+          if (!templatesAvailable) throw new Error('Template catalog unavailable')
+          return next()
+        },
+      }] }))
+      remote.resource({ uri: 'memo://note' }, () => 'note')
+      remote.resource({ uri: 'memo://notes/{id}' }, () => 'template')
+      await remote.run({ transport: 'http', port: 0 })
+      const proxy = track(await createProxy({
+        type: 'http',
+        url: `http://127.0.0.1:${remote.address!.port}/mcp`,
+        sessionScope: 'request',
+        cacheTtl: 0,
+      }))
+      const consumer = await trackedClient(track(new FastMCP({ name: 'parent' })).mount(proxy))
+
+      expect((await consumer.listResources()).resources.map((resource) => resource.uri)).toEqual(['memo://note'])
+      templatesAvailable = true
+      expect((await consumer.listResourceTemplates()).resourceTemplates.map((template) => template.uriTemplate)).toEqual(['memo://notes/{id}'])
+    })
+
+    it('terminates an upstream session when the parent closes during a tool call', async () => {
+      const remote = track(new FastMCP({ name: 'remote' }))
+      let release: () => void = () => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      let started = false
+      let sessionClosed = false
+      remote.tool({ name: 'held', description: 'Wait for release' }, async () => {
+        remote.getContext().onClose(() => { sessionClosed = true })
+        started = true
+        await held
+        return 'released'
+      })
+      await remote.run({ transport: 'http', port: 0 })
+      const proxy = track(await createProxy({
+        type: 'http',
+        url: `http://127.0.0.1:${remote.address!.port}/mcp`,
+        sessionScope: 'request',
+      }))
+      const parent = track(new FastMCP({ name: 'parent' })).mount(proxy)
+      const consumer = await trackedClient(parent)
+      const call = consumer.callTool({ name: 'held' })
+      void call.catch(() => {})
+      try {
+        await vi.waitFor(() => expect(started).toBe(true))
+        await parent.close()
+        expect(sessionClosed).toBe(true)
+      } finally {
+        release()
+        await call.catch(() => {})
+      }
     })
 
     it('closing the parent closes owned proxy connections', async () => {
