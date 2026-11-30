@@ -129,6 +129,9 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
       return text
     }
 
+    // Counts Request.clone() calls, which is how the SDK's capped reader (and
+    // `_withParsedBody`) read a body without consuming the original. It pins "one
+    // read by FastMCP"; if the SDK itself starts cloning, update the expected count.
     it('reads and parses the request body only once on the fetch() path', async () => {
       const mcp = new FastMCP({ name: 'fetch-once' })
       mcp.resource({ uri: 'open://r', name: 'open' }, () => 'p')
@@ -175,6 +178,43 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
         } as RequestInit),
       )
       expect(res.status).toBe(413)
+    })
+
+    it('reads an oversized streamed body twice at most and answers 413', async () => {
+      const mcp = new FastMCP({ name: 'fetch-big-once' })
+      cleanup.push(() => mcp.close())
+      const chunk = new Uint8Array(1024 * 1024).fill(32)
+      let sent = 0
+      const req = new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' },
+        body: new ReadableStream<Uint8Array>({ pull(c) { if (sent++ < 6) c.enqueue(chunk); else c.close() } }),
+        duplex: 'half',
+      } as RequestInit)
+      let clones = 0
+      const realClone = req.clone.bind(req)
+      req.clone = () => { clones++; return realClone() }
+      expect((await mcp.fetch(req)).status).toBe(413)
+      // One capped read by FastMCP plus the one the SDK handler makes to produce its 413
+      // (was 4 reads before the gate short-circuited on a failed parse).
+      expect(clones).toBe(2)
+    })
+
+    it('answers invalid JSON with a parse error, reading the body once', async () => {
+      const mcp = new FastMCP({ name: 'fetch-bad-json' })
+      cleanup.push(() => mcp.close())
+      const req = new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: '{not json',
+      })
+      let clones = 0
+      const realClone = req.clone.bind(req)
+      req.clone = () => { clones++; return realClone() }
+      const res = await mcp.fetch(req)
+      expect(res.status).toBe(400)
+      expect(await res.text()).toContain('-32700')
+      expect(clones).toBe(1)
     })
 
     for (const withParsedBody of [false, true]) {

@@ -1971,7 +1971,13 @@ export class FastMCP {
 
     // Parse the JSON body once; every stage below (era classification, the listen gate,
     // the SDK handler) reuses it through `parsedBody` instead of re-reading the stream.
-    const opts = await this._withParsedBody(request, options)
+    const { options: opts, failed } = await this._withParsedBody(request, options)
+    // A body that could not be parsed skips the stages that would only re-read it and goes
+    // straight to the SDK handler that answers it: an oversized body gets the modern
+    // handler's 413, invalid JSON gets the legacy handler's -32700 (the era
+    // `isLegacyRequest` assigns to an unparseable body).
+    if (failed === 'tooLarge') return this._getModernHandler().fetch(request, opts)
+    if (failed === 'invalid') return this._getStatelessLegacyHandler()(request, opts)
     const legacy = await isLegacyRequest(request, opts?.parsedBody)
     if (legacy) return this._getStatelessLegacyHandler()(request, opts)
     return this._modernFetchGated(request, opts)
@@ -2108,8 +2114,10 @@ export class FastMCP {
     const handler = this._getModernHandler()
     if (request.method.toUpperCase() !== 'POST') return handler.fetch(request, options)
     // Read through the SDK's capped reader so an oversized body (declared or streamed)
-    // is never buffered here: hand it to the SDK, which answers 413.
-    options = await this._withParsedBody(request, options)
+    // is never buffered here: hand it to the SDK, which answers 413 / its parse error.
+    const read = await this._withParsedBody(request, options)
+    options = read.options
+    if (read.failed) return handler.fetch(request, options)
     const body: unknown = options?.parsedBody
     const msg = body as { method?: unknown; params?: { notifications?: { resourceSubscriptions?: unknown } } } | undefined
     const subs = msg?.params?.notifications?.resourceSubscriptions
@@ -2142,18 +2150,27 @@ export class FastMCP {
 
   /**
    * Parse a POST request's JSON body once, through the SDK's capped reader, and return
-   * `options` carrying it as `parsedBody`. Left unchanged when a body was already
-   * supplied, the method is not POST, the body is oversized (the SDK then answers 413)
-   * or it is not valid JSON (the SDK then answers its parse error).
+   * `options` carrying it as `parsedBody`. `options` is returned unchanged, with no read,
+   * when a body was already supplied, the method is not POST, or the body was already
+   * consumed. When the body cannot be parsed, `failed` says why (`tooLarge` or `invalid`)
+   * so the caller can hand the request straight to the SDK handler that answers it,
+   * instead of every later stage reading the body again.
+   *
+   * Pre-parsing at `DEFAULT_MAX_REQUEST_BODY_SIZE` assumes neither SDK handler enforces a
+   * smaller cap of its own; if one ever does, this would bypass that handler's 413.
    */
-  private async _withParsedBody(request: Request, options?: McpHandlerRequestOptions): Promise<McpHandlerRequestOptions | undefined> {
-    if (options?.parsedBody !== undefined || request.method.toUpperCase() !== 'POST') return options
+  private async _withParsedBody(
+    request: Request,
+    options?: McpHandlerRequestOptions,
+  ): Promise<{ options: McpHandlerRequestOptions | undefined; failed?: 'tooLarge' | 'invalid' }> {
+    if (options?.parsedBody !== undefined || request.method.toUpperCase() !== 'POST' || request.bodyUsed) return { options }
     const read = await readRequestBody(request.clone(), DEFAULT_MAX_REQUEST_BODY_SIZE).catch(() => undefined)
-    if (!read || read.tooLarge) return options
+    if (!read) return { options, failed: 'invalid' }
+    if (read.tooLarge) return { options, failed: 'tooLarge' }
     try {
-      return { ...options, parsedBody: JSON.parse(read.text) }
+      return { options: { ...options, parsedBody: JSON.parse(read.text) } }
     } catch {
-      return options
+      return { options, failed: 'invalid' }
     }
   }
 
