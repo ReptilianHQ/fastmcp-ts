@@ -92,7 +92,7 @@ export interface AuthorizationDenial {
 export interface FastMCPOptions {
   name: string
   /** Observe a component's auth check refusing an authenticated request. Discovery probes are excluded. */
-  onAuthorizationDenied?: (denial: AuthorizationDenial) => void
+  onAuthorizationDenied?: (denial: AuthorizationDenial) => void | Promise<void>
   version?: string
   /**
    * Guidance for clients on how to use this server, such as which tools to
@@ -472,6 +472,9 @@ function composeAuth(mountAuth: AuthCheck | undefined, own: AuthCheck | undefine
   }
 }
 
+// A mounted dispatch inherits the wire request's context and target.
+const mountedDenialObservers = new WeakMap<McpContext, (token: AccessToken) => void>()
+
 async function runAuthCheck(
   check: AuthCheck,
   token: AccessToken | undefined,
@@ -756,11 +759,23 @@ export class FastMCP {
   private _reportAuthorizationDenial(
     kind: AuthorizationDenial['kind'], target: string, { clientId, claims }: AccessToken,
   ): void {
+    const warn = () => this._logger.warn('Authorization denial observer failed', { component: 'auth' })
     try {
-      this._onAuthorizationDenied?.({ kind, target, principal: { clientId, claims } })
+      const result = this._onAuthorizationDenied?.({ kind, target, principal: { clientId, claims } })
+      void Promise.resolve(result).catch(warn)
     } catch {
-      this._logger.warn('Authorization denial observer failed', { component: 'auth' })
+      warn()
     }
+  }
+
+  private _observeMountedDenials(ctx: McpContext, kind: AuthorizationDenial['kind'], target: string): void {
+    if (!this._onAuthorizationDenied) return
+    let reported = false
+    mountedDenialObservers.set(ctx, (token) => {
+      if (reported) return
+      reported = true
+      this._reportAuthorizationDenial(kind, target, token)
+    })
   }
 
   private _setupHandlers(
@@ -939,6 +954,7 @@ export class FastMCP {
       const resolvedTool = tool
       const rawArgs: unknown = req.params.arguments ?? {}
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
+      this._observeMountedDenials(ctx, 'tool', requestedName)
 
       try {
         return await contextStore.run(ctx, () =>
@@ -1118,6 +1134,7 @@ export class FastMCP {
       if (resource.config.auth) await this._authorize(resource.config.auth, token, 'resource', requestedUri)
 
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
+      this._observeMountedDenials(ctx, 'resource', requestedUri)
 
       for (const mw of this._middleware) await mw.checkResourceAccess?.(requestedUri, ctx)
       return contextStore.run(ctx, () =>
@@ -1306,6 +1323,7 @@ export class FastMCP {
       }
 
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
+      this._observeMountedDenials(ctx, 'prompt', requestedName)
 
       return contextStore.run(ctx, () =>
         runMiddlewareChain(this._middleware, 'prompts/get', req.params, ctx, async () => {
@@ -1686,7 +1704,7 @@ export class FastMCP {
     if (!tool || tool.config.disabled) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown tool: "${name}"`)
     }
-    if (tool.config.auth) await runAuthCheck(tool.config.auth, ctx.auth)
+    if (tool.config.auth) await runAuthCheck(tool.config.auth, ctx.auth, mountedDenialObservers.get(ctx))
 
     try {
       return await contextStore.run(ctx, () =>
@@ -1750,7 +1768,7 @@ export class FastMCP {
       // miss is recognisable per the SDK contract (task-9 Req 3; task-7 F1).
       throw new ResourceNotFoundError(uri, `Unknown resource: "${uri}"`)
     }
-    if (resource.config.auth) await runAuthCheck(resource.config.auth, ctx.auth)
+    if (resource.config.auth) await runAuthCheck(resource.config.auth, ctx.auth, mountedDenialObservers.get(ctx))
     const requestedUri = params ? expandTemplate(uri).expand(params) : uri
     for (const mw of this._middleware) await mw.checkResourceAccess?.(requestedUri, ctx)
     return contextStore.run(ctx, () =>
@@ -1786,7 +1804,7 @@ export class FastMCP {
     if (!prompt || prompt.config.disabled) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown prompt: "${name}"`)
     }
-    if (prompt.config.auth) await runAuthCheck(prompt.config.auth, ctx.auth)
+    if (prompt.config.auth) await runAuthCheck(prompt.config.auth, ctx.auth, mountedDenialObservers.get(ctx))
 
     for (const arg of prompt.config.arguments ?? []) {
       if (arg.required && !(arg.name in args)) {
@@ -1846,6 +1864,8 @@ export class FastMCP {
         const childCtx: typeof parentCtx = prefix
           ? { ...parentCtx, resolveToolName: (name) => `${prefix}_${name}` }
           : parentCtx
+        const reportDenial = mountedDenialObservers.get(parentCtx)
+        if (reportDenial && childCtx !== parentCtx) mountedDenialObservers.set(childCtx, reportDenial)
         // _dispatchTool already ran the child's own convertResult, so its resolved
         // value is either a finished CallToolResult (wrap in ToolResult so the parent's
         // own convertResult passes it through unchanged) or an InputRequiredResult

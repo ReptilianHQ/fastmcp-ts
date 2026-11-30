@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { FastMCP, staticTokenVerifier, requireScopes } from 'fastmcp-ts/server'
+import { AuthorizationError, FastMCP, staticTokenVerifier, requireScopes } from 'fastmcp-ts/server'
 import { connectHttpClient } from '../helpers/http'
 
 const MOUNT_SCOPE = 'ops'
@@ -122,6 +122,32 @@ describe('Server — mount({ auth })', () => {
       ['resource', 'secret://p/static'],
     ])
     for (const [event] of observe.mock.calls) expect(event.principal).not.toHaveProperty('token')
+  })
+
+  it('reports a nested component denial at the serving request when its guard changes', async () => {
+    const observe = vi.fn(async () => { throw new Error('audit sink unavailable') })
+    const warn = vi.fn()
+    const child = new FastMCP({ name: 'child' })
+    const handler = vi.fn(() => 'should never execute')
+    let checks = 0
+    child.tool({
+      name: 'dynamic', description: 'dynamic guard',
+      auth: () => {
+        if (++checks > 1) throw new AuthorizationError('Grant revoked')
+      },
+    }, handler)
+    const middle = new FastMCP({ name: 'middle' }).mount(child, 'child')
+    const parent = new FastMCP({
+      name: 'parent', auth: verifier, onAuthorizationDenied: observe,
+      logger: { debug: () => {}, info: () => {}, warn, error: () => {} },
+    }).mount(middle, 'middle', { auth: requireScopes(MOUNT_SCOPE) })
+    cleanup.push(() => parent.close())
+
+    const client = await connect(parent, 'ops')
+    await expect(client.callTool({ name: 'middle_child_dynamic', arguments: {} })).rejects.toThrow('Grant revoked')
+    expect(handler).not.toHaveBeenCalled()
+    expect(observe.mock.calls).toEqual([[expect.objectContaining({ kind: 'tool', target: 'middle_child_dynamic' })]])
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 
   it('covers components the child registers after mounting', async () => {

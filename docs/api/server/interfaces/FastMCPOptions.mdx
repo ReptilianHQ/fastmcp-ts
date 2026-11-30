@@ -302,7 +302,7 @@ Full OAuth 2.1 server with Dynamic Client Registration support.
 ### onAuthorizationDenied?
 
 ```ts
-optional onAuthorizationDenied?: (denial) => void;
+optional onAuthorizationDenied?: (denial) => void | Promise<void>;
 ```
 
 Defined in: [server/FastMCP.ts:95](https://github.com/ReptilianHQ/fastmcp-ts/blob/main/src/server/FastMCP.ts#L95)
@@ -317,7 +317,7 @@ Observe a component's auth check refusing an authenticated request. Discovery pr
 
 #### Returns
 
-`void`
+`void` \| `Promise`&lt;`void`&gt;
 
 ***
 
