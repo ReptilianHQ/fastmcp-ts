@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { Client, BearerAuth } from 'fastmcp-ts/client'
 import { FastMCP, staticTokenVerifier, requireScopes, Skill } from 'fastmcp-ts/server'
 
@@ -113,7 +113,7 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
   })
 
   describe('fetch() entrypoint', () => {
-    async function listen(mcp: FastMCP, subs: string[], token: string, withParsedBody: boolean) {
+    async function listen(mcp: FastMCP, subs: string[], token: string, withParsedBody: boolean, methodHeader = 'subscriptions/listen') {
       const body = {
         jsonrpc: '2.0',
         id: 1,
@@ -129,7 +129,7 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
             'content-type': 'application/json',
             accept: 'application/json, text/event-stream',
             'mcp-protocol-version': '2026-07-28',
-            'mcp-method': 'subscriptions/listen',
+            'mcp-method': methodHeader,
           },
           body: JSON.stringify(body),
         }),
@@ -147,6 +147,25 @@ describe('Server — modern subscriptions/listen honours per-resource auth', () 
       await reader.cancel().catch(() => {})
       return text
     }
+
+    it('reports each refused URI once after the SDK accepts the listen request', async () => {
+      const denied = vi.fn()
+      const mcp = new FastMCP({ name: 'listen-audit', onAuthorizationDenied: denied })
+      mcp.resource({ uri: 'gated://r', name: 'gated', auth: requireScopes('admin') }, () => 's')
+      mcp.resource({ uri: 'open://r', name: 'open' }, () => 'p')
+      cleanup.push(() => mcp.close())
+
+      const rejected = await listen(mcp, ['gated://r'], 'reader', false, 'tools/list')
+      expect(rejected).not.toContain('acknowledged')
+      expect(denied).not.toHaveBeenCalled()
+
+      const accepted = await listen(mcp, ['gated://r', 'gated://r', 'open://r'], 'reader', false)
+      expect(accepted).toContain('open://r')
+      expect(accepted).not.toContain('gated://r')
+      expect(denied.mock.calls).toEqual([[{
+        kind: 'resource', target: 'gated://r', principal: { clientId: 'c', claims: {} },
+      }]])
+    })
 
     // Counts Request.clone() calls, which is how the SDK's capped reader (and
     // `_withParsedBody`) read a body without consuming the original. It pins "one

@@ -15,6 +15,7 @@ type CacheableResultMethod =
   | 'resources/templates/list'
   | 'resources/read'
   | 'server/discover'
+import { JSONRPCRequestSchema, SubscriptionsListenRequestSchema } from '@modelcontextprotocol/core'
 import { GetSkillRequestParamsSchema, ListSkillsRequestParamsSchema, SKILLS_EXTENSION_ID } from '@modelcontextprotocol/core/ext/skills'
 import { SkillRegistry } from '../skills/registry'
 import type { SkillCatalog, SkillLoader, SkillSource } from '../skills/registry'
@@ -81,8 +82,17 @@ export interface OAuthConfig {
   scopes?: string[]
 }
 
+export interface AuthorizationDenial {
+  readonly kind: 'tool' | 'resource' | 'prompt'
+  /** Client-facing name or URI after mounting and transforms. */
+  readonly target: string
+  readonly principal: Pick<AccessToken, 'clientId' | 'claims'>
+}
+
 export interface FastMCPOptions {
   name: string
+  /** Observe a component's auth check refusing an authenticated request. Discovery probes are excluded. */
+  onAuthorizationDenied?: (denial: AuthorizationDenial) => void
   version?: string
   /**
    * Guidance for clients on how to use this server, such as which tools to
@@ -462,12 +472,17 @@ function composeAuth(mountAuth: AuthCheck | undefined, own: AuthCheck | undefine
   }
 }
 
-async function runAuthCheck(check: AuthCheck, token: AccessToken | undefined): Promise<void> {
+async function runAuthCheck(
+  check: AuthCheck,
+  token: AccessToken | undefined,
+  onDenied?: (token: AccessToken) => void,
+): Promise<void> {
   if (!token) throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'Authentication required')
   try {
     await check(token)
   } catch (err) {
     if (err instanceof AuthorizationError) {
+      onDenied?.(token)
       throw new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message)
     }
     throw err
@@ -505,6 +520,7 @@ export class FastMCP {
   // so that a later run() can register it again.
   private _protectedResourceRoutePath: string | null = null
   private _promptsPageSize: number
+  private readonly _onAuthorizationDenied: FastMCPOptions['onAuthorizationDenied']
   private _middleware: Middleware[]
   private _transforms: Transform[]
   private _cacheHints: Partial<Record<CacheableResultMethod, CacheHint>> | undefined
@@ -560,6 +576,7 @@ export class FastMCP {
     this.instructions = options.instructions
     this._logger = resolveLogger(options.logger, options.logLevel)
     this._auth = options.auth
+    this._onAuthorizationDenied = options.onAuthorizationDenied
     this._cors = resolveCors(options.http?.cors)
     this._oauth = options.oauth
     this._sensitiveHeaders = resolveSensitiveHeaders(options.http)
@@ -725,6 +742,27 @@ export class FastMCP {
     return toAccessToken(authInfo) ?? await resolveCliEnvToken(this._auth, this._logger)
   }
 
+  private _authorize(
+    check: AuthCheck,
+    token: AccessToken | undefined,
+    kind: AuthorizationDenial['kind'],
+    target: string,
+  ): Promise<void> {
+    return runAuthCheck(check, token, this._onAuthorizationDenied
+      ? (principal) => this._reportAuthorizationDenial(kind, target, principal)
+      : undefined)
+  }
+
+  private _reportAuthorizationDenial(
+    kind: AuthorizationDenial['kind'], target: string, { clientId, claims }: AccessToken,
+  ): void {
+    try {
+      this._onAuthorizationDenied?.({ kind, target, principal: { clientId, claims } })
+    } catch {
+      this._logger.warn('Authorization denial observer failed', { component: 'auth' })
+    }
+  }
+
   private _setupHandlers(
     server: Server,
     sessionState: Map<string, unknown>,
@@ -845,7 +883,7 @@ export class FastMCP {
       const synthesizedList = this._buildSynthesizedTools(resourceViews, promptViews)
       const synthTool = synthesizedList.find((s) => s.name === requestedName)
       if (synthTool) {
-        if (synthTool.auth) await runAuthCheck(synthTool.auth, token)
+        if (synthTool.auth) await this._authorize(synthTool.auth, token, 'tool', requestedName)
         const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
         try {
           return await contextStore.run(ctx, () =>
@@ -896,7 +934,7 @@ export class FastMCP {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown tool: "${requestedName}"`)
       }
 
-      if (tool.config.auth) await runAuthCheck(tool.config.auth, token)
+      if (tool.config.auth) await this._authorize(tool.config.auth, token, 'tool', requestedName)
 
       const resolvedTool = tool
       const rawArgs: unknown = req.params.arguments ?? {}
@@ -1077,7 +1115,7 @@ export class FastMCP {
       const resource = resolved.resource
       const templateParams = resolved.templateParams
 
-      if (resource.config.auth) await runAuthCheck(resource.config.auth, token)
+      if (resource.config.auth) await this._authorize(resource.config.auth, token, 'resource', requestedUri)
 
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
 
@@ -1144,7 +1182,7 @@ export class FastMCP {
       // rejection). Without this, subscribe leaks an existence/activity oracle for a
       // URI that read (and resources/list) deliberately hides from an under-scoped
       // caller: `{}` for a real-but-forbidden URI vs -32602 for an unknown one.
-      if (resource.config.auth) await runAuthCheck(resource.config.auth, token)
+      if (resource.config.auth) await this._authorize(resource.config.auth, token, 'resource', uri)
 
       const ctx = createContext(server, sdkCtx, token, sessionState, this._requestStateCodec, opts?.stateless, this._sensitiveHeaders, this._logger)
 
@@ -1255,7 +1293,7 @@ export class FastMCP {
 
       const resolvedPrompt = prompt
       const token = await this._resolveToken(sdkCtx.http?.authInfo)
-      if (resolvedPrompt.config.auth) await runAuthCheck(resolvedPrompt.config.auth, token)
+      if (resolvedPrompt.config.auth) await this._authorize(resolvedPrompt.config.auth, token, 'prompt', requestedName)
 
       const suppliedArgs = req.params.arguments ?? {}
       for (const arg of resolvedPrompt.config.arguments ?? []) {
@@ -1351,7 +1389,7 @@ export class FastMCP {
     if (!prompt || prompt.config.disabled) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown prompt: "${ref.name}"`)
     }
-    if (prompt.config.auth) await runAuthCheck(prompt.config.auth, token)
+    if (prompt.config.auth) await this._authorize(prompt.config.auth, token, 'prompt', ref.name)
 
     const arg = prompt.config.arguments?.find((a) => a.name === params.argument.name)
     if (!arg?.complete) return { completion: EMPTY_COMPLETION }
@@ -1395,7 +1433,7 @@ export class FastMCP {
         // Enforce the resource's auth guard identically to resources/read (same
         // rejection). Without this, an auth-gated static resource answers `{}` here
         // while read rejects it — a caller could enumerate forbidden URIs.
-        if (staticResource.config.auth) await runAuthCheck(staticResource.config.auth, token)
+        if (staticResource.config.auth) await this._authorize(staticResource.config.auth, token, 'resource', ref.uri)
         return { completion: EMPTY_COMPLETION }
       }
       // Disabled or unknown: fall through to the identical not-found rejection, so a
@@ -1403,7 +1441,7 @@ export class FastMCP {
       // registered (matches read's not-found code, -32602).
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown resource template: "${ref.uri}"`)
     }
-    if (template.config.auth) await runAuthCheck(template.config.auth, token)
+    if (template.config.auth) await this._authorize(template.config.auth, token, 'resource', ref.uri)
 
     const completer = template.config.complete?.[params.argument.name]
     if (!completer) return { completion: EMPTY_COMPLETION }
@@ -2383,20 +2421,24 @@ export class FastMCP {
     options = read.options
     if (read.failed) return handler.fetch(request, options)
     const body: unknown = options?.parsedBody
-    const msg = body as { method?: unknown; params?: { notifications?: { resourceSubscriptions?: unknown } } } | undefined
-    const subs = msg?.params?.notifications?.resourceSubscriptions
-    if (msg?.method !== 'subscriptions/listen' || !Array.isArray(subs)) return handler.fetch(request, options)
+    if ((body as { method?: unknown } | null)?.method !== 'subscriptions/listen') return handler.fetch(request, options)
+    const envelope = JSONRPCRequestSchema.safeParse(body)
+    const listen = SubscriptionsListenRequestSchema.safeParse(body)
+    if (!envelope.success || !listen.success) return handler.fetch(request, options)
+    const { params } = listen.data
+    const subs = params.notifications.resourceSubscriptions
+    if (!subs) return handler.fetch(request, options)
 
     const token = await this._resolveToken(options?.authInfo)
-    const allowed: unknown[] = []
-    for (const uri of subs) {
-      if (typeof uri !== 'string') { allowed.push(uri); continue }
+    const allowed: string[] = []
+    const denied: string[] = []
+    for (const uri of new Set(subs)) {
       const resolved = this._resolveResource(uri, { includeSkillFallback: false })
       if (!resolved || resolved.resource.config.disabled) continue
       if (resolved.resource.config.auth) {
         if (!token) continue
         try {
-          await resolved.resource.config.auth(token)
+          await runAuthCheck(resolved.resource.config.auth, token, () => denied.push(uri))
         } catch (err) {
           this._logger.debug('subscriptions/listen: dropped unauthorized resource URI', { component: 'auth', uri, error: err })
           continue
@@ -2405,11 +2447,17 @@ export class FastMCP {
       allowed.push(uri)
     }
     const filtered = {
-      ...(body as object),
-      params: { ...msg.params, notifications: { ...msg.params!.notifications, resourceSubscriptions: allowed } },
+      ...envelope.data,
+      params: { ...envelope.data.params, notifications: { ...params.notifications, resourceSubscriptions: allowed } },
     }
     // With `parsedBody` set the SDK never reads the stream, so the original request is reused.
-    return handler.fetch(request, { ...options, parsedBody: filtered })
+    const response = await handler.fetch(request, { ...options, parsedBody: filtered })
+    // Report only refusals in an accepted listen request. The SDK can still
+    // reject the request at its HTTP and protocol boundaries.
+    if (token && response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      for (const uri of denied) this._reportAuthorizationDenial('resource', uri, token)
+    }
+    return response
   }
 
   /**
